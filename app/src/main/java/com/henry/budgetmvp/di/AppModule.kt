@@ -32,6 +32,11 @@ object AppModule {
     @Singleton
     fun provideDatabase(@ApplicationContext context: Context): AppDatabase {
         return Room.databaseBuilder(context, AppDatabase::class.java, "budget_db")
+            .addMigrations(
+                AppDatabase.MIGRATION_25_26,
+                AppDatabase.MIGRATION_26_27,
+                AppDatabase.MIGRATION_27_28
+            )
             .fallbackToDestructiveMigration(dropAllTables = true)
             .build()
     }

@@ -1,5 +1,6 @@
 package com.henry.budgetmvp.ui.navigation
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.*
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
@@ -16,6 +17,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.font.FontWeight
@@ -24,13 +26,16 @@ import androidx.compose.ui.unit.dp
 import com.composables.icons.lucide.*
 import com.henry.budgetmvp.data.BudgetTransaction
 import com.henry.budgetmvp.data.BudgetCategory
+import com.henry.budgetmvp.data.CapturedNotification
 import com.henry.budgetmvp.data.IncomeStream
 import com.henry.budgetmvp.data.EnvelopeItem
+import com.henry.budgetmvp.data.TransactionSource
 import com.henry.budgetmvp.data.TransactionType
 import com.henry.budgetmvp.ui.screens.*
 import com.henry.budgetmvp.ui.components.*
 import com.henry.budgetmvp.data.StatusMessage
 import com.henry.budgetmvp.data.MessageType
+import com.henry.budgetmvp.ui.theme.*
 import com.henry.budgetmvp.viewmodel.AuthViewModel
 import com.henry.budgetmvp.viewmodel.BudgetViewModel
 import com.henry.budgetmvp.util.getMonthlyGoalForMonth
@@ -48,7 +53,9 @@ private fun RowScope.NavigationTabItem(
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     
-    val contentColor = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
+    val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val activeColor = if (isDark) MintAccent else NavyHeader
+    val contentColor = if (selected) activeColor else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
 
     Box(
         modifier = Modifier
@@ -68,14 +75,14 @@ private fun RowScope.NavigationTabItem(
             Icon(
                 imageVector = icon,
                 contentDescription = label,
-                modifier = Modifier.size(20.dp),
+                modifier = Modifier.size(22.dp),
                 tint = contentColor
             )
-            Spacer(modifier = Modifier.height(2.dp))
+            Spacer(modifier = Modifier.height(3.dp))
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelSmall,
-                fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                 color = contentColor
             )
         }
@@ -88,6 +95,8 @@ fun AppNavigation(
     viewModel: BudgetViewModel,
     authViewModel: AuthViewModel,
     versionName: String,
+    themeMode: ThemeMode = ThemeMode.SYSTEM,
+    onThemeModeChange: (ThemeMode) -> Unit = {},
 ) {
     val user by authViewModel.userState.collectAsState()
     val authLoading by authViewModel.loading.collectAsState()
@@ -96,6 +105,7 @@ fun AppNavigation(
     val streams by viewModel.incomeStreams.collectAsState()
     val categoriesWithItems by viewModel.categoriesWithItems.collectAsState()
     val transactions by viewModel.transactions.collectAsState()
+    val pendingCapturedNotifications by viewModel.pendingCapturedNotifications.collectAsState()
     val pendingInvites by viewModel.pendingInvites.collectAsState()
     val hasAnyBudgetData by viewModel.hasAnyBudgetData.collectAsState()
     val isSyncing by viewModel.isSyncing.collectAsState()
@@ -183,6 +193,7 @@ fun AppNavigation(
 
     var showTransactionEditSheet by remember { mutableStateOf(false) }
     var editingTransaction by remember { mutableStateOf<BudgetTransaction?>(null) }
+    var pendingApprovalCaptureId by remember { mutableStateOf<String?>(null) }
 
     var showLogoutDialog by remember { mutableStateOf(false) }
     var forceShowBudgetForMonth by remember { mutableStateOf<String?>(null) }
@@ -202,13 +213,23 @@ fun AppNavigation(
         }
     }
 
-    val isOverlayScreen = currentScreen == Screen.HOUSEHOLD || currentScreen == Screen.SETTINGS
+    val isOverlayScreen = currentScreen == Screen.HOUSEHOLD || currentScreen == Screen.SETTINGS || currentScreen == Screen.INCOME || currentScreen == Screen.RECONCILE
     val showDrawer = currentScreen != Screen.LOGIN && currentScreen != Screen.SIGNUP
+
+    BackHandler(enabled = currentScreen == Screen.INCOME) {
+        currentScreen = Screen.BUDGET
+    }
+    BackHandler(enabled = currentScreen == Screen.RECONCILE) {
+        currentScreen = Screen.TRANSACTIONS
+    }
+    BackHandler(enabled = currentScreen == Screen.SETTINGS || currentScreen == Screen.HOUSEHOLD) {
+        currentScreen = Screen.HOME
+    }
 
     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
         ModalNavigationDrawer(
             drawerState = drawerState,
-            gesturesEnabled = showDrawer && currentScreen == Screen.HOME && !isOverlayScreen,
+            gesturesEnabled = showDrawer && (currentScreen == Screen.HOME || currentScreen == Screen.BUDGET) && !isOverlayScreen,
             drawerContent = {
                 if (showDrawer) {
                     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
@@ -393,16 +414,45 @@ fun AppNavigation(
         ) {
             CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
                 Scaffold(
+                    floatingActionButton = {
+                        val showQuickAddFab = currentScreen in listOf(
+                            Screen.HOME, Screen.BUDGET, Screen.CALENDAR, Screen.TRANSACTIONS
+                        ) && !isUncategorizedBubblesOpen
+                        AnimatedVisibility(
+                            visible = showQuickAddFab,
+                            enter = fadeIn(tween(200)) + scaleIn(tween(200)),
+                            exit = fadeOut(tween(150)) + scaleOut(tween(150))
+                        ) {
+                            FloatingActionButton(
+                                onClick = {
+                                    editingTransaction = null
+                                    showTransactionEditSheet = true
+                                },
+                                shape = CircleShape,
+                                containerColor = NavyCardSurface,
+                                contentColor = Color.White,
+                                elevation = FloatingActionButtonDefaults.elevation(defaultElevation = 6.dp),
+                                modifier = Modifier.size(56.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Lucide.Plus,
+                                    contentDescription = "Quick Add Transaction",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(26.dp)
+                                )
+                            }
+                        }
+                    },
                     bottomBar = {
-                        if (currentScreen != Screen.LOGIN && currentScreen != Screen.SIGNUP) {
+                        if (currentScreen != Screen.LOGIN && currentScreen != Screen.SIGNUP && currentScreen != Screen.RECONCILE) {
                             AnimatedVisibility(
                                 visible = !isUncategorizedBubblesOpen,
                                 enter = fadeIn(animationSpec = tween(400, easing = androidx.compose.animation.core.FastOutSlowInEasing)) + slideInVertically(initialOffsetY = { it }, animationSpec = tween(400, easing = androidx.compose.animation.core.FastOutSlowInEasing)),
                                 exit = fadeOut(animationSpec = tween(350, easing = androidx.compose.animation.core.FastOutSlowInEasing)) + slideOutVertically(targetOffsetY = { it }, animationSpec = tween(350, easing = androidx.compose.animation.core.FastOutSlowInEasing))
                             ) {
                                 Surface(
-                                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
-                                    tonalElevation = 6.dp,
+                                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.98f),
+                                    tonalElevation = 4.dp,
                                     shadowElevation = 8.dp,
                                     border = BorderStroke(
                                         1.dp,
@@ -413,9 +463,9 @@ fun AppNavigation(
                                     Row(
                                         modifier = Modifier
                                             .navigationBarsPadding()
-                                            .height(68.dp)
+                                            .height(66.dp)
                                             .fillMaxWidth()
-                                            .padding(horizontal = 12.dp, vertical = 4.dp),
+                                            .padding(horizontal = 8.dp, vertical = 4.dp),
                                         horizontalArrangement = Arrangement.SpaceEvenly,
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
@@ -427,8 +477,8 @@ fun AppNavigation(
                                         )
 
                                         NavigationTabItem(
-                                            selected = currentScreen == Screen.BUDGET,
-                                            icon = Lucide.Wallet,
+                                            selected = currentScreen == Screen.BUDGET || currentScreen == Screen.INCOME,
+                                            icon = Lucide.CircleDollarSign,
                                             label = "Budget",
                                             onClick = { currentScreen = Screen.BUDGET }
                                         )
@@ -442,7 +492,7 @@ fun AppNavigation(
 
                                         NavigationTabItem(
                                             selected = currentScreen == Screen.TRANSACTIONS,
-                                            icon = Lucide.ReceiptText,
+                                            icon = Lucide.ArrowLeftRight,
                                             label = "Transactions",
                                             onClick = { currentScreen = Screen.TRANSACTIONS }
                                         )
@@ -479,8 +529,13 @@ fun AppNavigation(
                             .fillMaxSize()
                             .padding(top = padding.calculateTopPadding())
                     ) {
-                        // --- MAIN SCREENS ---
-                        when (currentScreen) {
+                        // --- MAIN SCREENS (Smooth Crossfade Transition) ---
+                        Crossfade(
+                            targetState = currentScreen,
+                            animationSpec = tween(durationMillis = 180),
+                            label = "screen_crossfade"
+                        ) { targetScreen ->
+                        when (targetScreen) {
                             Screen.LOGIN -> {
                                 LoginPage(
                                     versionName = versionName,
@@ -513,6 +568,7 @@ fun AppNavigation(
                                     currentUserId = user?.uid ?: "",
                                     members = members,
                                     pendingInvites = pendingInvites,
+                                    onNavigateBack = { currentScreen = Screen.HOME },
                                     onInviteMember = { viewModel.inviteMember(it) },
                                     onAcceptInvite = { viewModel.acceptInvite(it) },
                                     onDeclineInvite = { viewModel.declineInvite(it) },
@@ -523,6 +579,12 @@ fun AppNavigation(
                             }
                             Screen.SETTINGS -> {
                                 SettingsScreen(
+                                    themeMode = themeMode,
+                                    onThemeModeChange = onThemeModeChange,
+                                    pendingCaptureCount = pendingCapturedNotifications.size,
+                                    onNavigateToReconcile = { currentScreen = Screen.RECONCILE },
+                                    onInjectSampleCapture = { viewModel.injectSampleCapturedNotification() },
+                                    onNavigateBack = { currentScreen = Screen.HOME },
                                     onNavigateToHousehold = { currentScreen = Screen.HOUSEHOLD },
                                     onStartFromScratch = { 
                                         viewModel.resetAllHouseholdData()
@@ -577,7 +639,21 @@ fun AppNavigation(
                                 )
                             }
                             Screen.BUDGET -> {
+                                val profileName = userProfile?.userName?.takeIf { it.isNotBlank() }
+                                    ?: if (user?.email?.contains("henrywall", ignoreCase = true) == true) "Henry Wall"
+                                    else user?.email?.substringBefore("@")?.replaceFirstChar { it.uppercase() } ?: "Friend"
+
+                                val initials = profileName
+                                    .split(" ")
+                                    .filter { it.isNotEmpty() }
+                                    .take(2)
+                                    .map { it.first().uppercase() }
+                                    .joinToString("")
+                                    .ifBlank { "BQ" }
+
                                 BudgetScreen(
+                                    userName = profileName,
+                                    userInitials = initials,
                                     unassignedFunds = unassignedFunds,
                                     currentDate = currentDate,
                                     streams = streams,
@@ -587,6 +663,8 @@ fun AppNavigation(
                                     isSyncing = isSyncing,
                                     versionName = versionName,
                                     collapsedCategories = collapsedCategories,
+                                    onOpenMenu = { coroutineScope.launch { drawerState.open() } },
+                                    onOpenIncome = { currentScreen = Screen.INCOME },
                                     onPreviousMonth = { 
                                         currentDate = currentDate.minusMonths(1)
                                         viewModel.setMonthYear(currentDate.format(DateTimeFormatter.ofPattern("yyyy-MM")))
@@ -606,6 +684,7 @@ fun AppNavigation(
                                     },
                                     onStartFromScratch = { forceShowBudgetForMonth = currentMonthYear },
                                     onAddIncome = {
+                                        currentScreen = Screen.INCOME
                                         editingStream = null
                                         showIncomeSheet = true
                                     },
@@ -629,6 +708,9 @@ fun AppNavigation(
                                     onEditItem = { item ->
                                         selectedItemForDetail = item
                                         showItemDetailSheet = true
+                                    },
+                                    onToggleFavoriteItem = { item, isFav ->
+                                        viewModel.saveEnvelopeItem(item.copy(favorite = isFav))
                                     },
                                     onToggleCategory = { categoryId ->
                                         if (collapsedCategories.contains(categoryId)) {
@@ -654,6 +736,34 @@ fun AppNavigation(
                                     isUncategorizedBubblesOpen = isUncategorizedBubblesOpen,
                                     onToggleUncategorizedBubbles = { isUncategorizedBubblesOpen = it },
                                     bottomPadding = padding.calculateBottomPadding()
+                                )
+                            }
+                            Screen.INCOME -> {
+                                IncomeScreen(
+                                    currentDate = currentDate,
+                                    streams = streams,
+                                    filteredTransactions = filteredTransactions,
+                                    onPreviousMonth = {
+                                        currentDate = currentDate.minusMonths(1)
+                                        viewModel.setMonthYear(currentDate.format(DateTimeFormatter.ofPattern("yyyy-MM")))
+                                    },
+                                    onNextMonth = {
+                                        currentDate = currentDate.plusMonths(1)
+                                        viewModel.setMonthYear(currentDate.format(DateTimeFormatter.ofPattern("yyyy-MM")))
+                                    },
+                                    onMonthClick = {
+                                        currentDate = LocalDate.now()
+                                        viewModel.setMonthYear(currentDate.format(DateTimeFormatter.ofPattern("yyyy-MM")))
+                                    },
+                                    onAddIncome = {
+                                        editingStream = null
+                                        showIncomeSheet = true
+                                    },
+                                    onEditIncome = { stream ->
+                                        selectedStreamForDetail = stream
+                                        showIncomeDetailSheet = true
+                                    },
+                                    onNavigateBack = { currentScreen = Screen.BUDGET }
                                 )
                             }
                             Screen.CALENDAR -> {
@@ -688,6 +798,10 @@ fun AppNavigation(
                                     filteredTransactions = filteredTransactions,
                                     streams = streams,
                                     currentDate = currentDate,
+                                    checkingBuffer = userProfile?.checkingBuffer ?: 0.0,
+                                    onUpdateCheckingBuffer = { newBuffer ->
+                                        viewModel.updateCheckingBuffer(newBuffer)
+                                    },
                                     onPreviousMonth = { 
                                         currentDate = currentDate.minusMonths(1)
                                         viewModel.setMonthYear(currentDate.format(DateTimeFormatter.ofPattern("yyyy-MM")))
@@ -704,11 +818,35 @@ fun AppNavigation(
                                 )
                             }
                             Screen.TRANSACTIONS -> {
+                                val openCaptureInEditor: (CapturedNotification) -> Unit = { capture ->
+                                    pendingApprovalCaptureId = capture.id
+                                    editingTransaction = BudgetTransaction(
+                                        id = UUID.randomUUID().toString(),
+                                        userId = user?.uid ?: "",
+                                        householdId = userProfile?.householdId ?: "",
+                                        type = if (capture.parsedType == "INCOME") TransactionType.INCOME else TransactionType.EXPENSE,
+                                        amount = capture.parsedAmount,
+                                        date = capture.capturedDate.ifBlank { LocalDate.now().toString() },
+                                        merchant = capture.parsedMerchant.ifBlank { capture.appLabel },
+                                        note = "Captured from ${capture.appLabel}",
+                                        source = TransactionSource.NOTIFICATION
+                                    )
+                                    showTransactionEditSheet = true
+                                }
                                 TransactionsScreen(
                                     transactions = transactions,
                                     categoriesWithItems = categoriesWithItems,
                                     incomeStreams = streams,
                                     currentDate = currentDate,
+                                    userProfile = userProfile,
+                                    pendingCaptures = pendingCapturedNotifications,
+                                    onToggleCleared = { tx -> viewModel.toggleTransactionCleared(tx) },
+                                    onOpenReconcile = { currentScreen = Screen.RECONCILE },
+                                    onImportCsvRows = { rows, autoCreate -> viewModel.importCsvTransactions(rows, autoCreate) },
+                                    onApproveCaptureQuick = { capture -> viewModel.approveCapturedNotification(capture) },
+                                    onReviewCaptureInEditor = openCaptureInEditor,
+                                    onDismissCapture = { id -> viewModel.dismissCapturedNotification(id) },
+                                    onInjectSampleCapture = { viewModel.injectSampleCapturedNotification() },
                                     onAddTransaction = {
                                         editingTransaction = null
                                         showTransactionEditSheet = true
@@ -720,24 +858,46 @@ fun AppNavigation(
                                     onClearAllTransactions = { viewModel.clearAllTransactions() }
                                 )
                             }
-                        }
-
-                        // --- BACK BUTTON (For Overlays) ---
-                        if (isOverlayScreen) {
-                            IconButton(
-                                onClick = { currentScreen = Screen.HOME },
-                                modifier = Modifier
-                                    .statusBarsPadding()
-                                    .padding(16.dp)
-                                    .align(Alignment.TopStart)
-                            ) {
-                                Icon(
-                                    imageVector = Lucide.ArrowLeft,
-                                    contentDescription = "Back",
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(28.dp)
+                            Screen.RECONCILE -> {
+                                val openCaptureInEditor: (CapturedNotification) -> Unit = { capture ->
+                                    pendingApprovalCaptureId = capture.id
+                                    editingTransaction = BudgetTransaction(
+                                        id = UUID.randomUUID().toString(),
+                                        userId = user?.uid ?: "",
+                                        householdId = userProfile?.householdId ?: "",
+                                        type = if (capture.parsedType == "INCOME") TransactionType.INCOME else TransactionType.EXPENSE,
+                                        amount = capture.parsedAmount,
+                                        date = capture.capturedDate.ifBlank { LocalDate.now().toString() },
+                                        merchant = capture.parsedMerchant.ifBlank { capture.appLabel },
+                                        note = "Captured from ${capture.appLabel}",
+                                        source = TransactionSource.NOTIFICATION
+                                    )
+                                    showTransactionEditSheet = true
+                                }
+                                ReconcileScreen(
+                                    userProfile = userProfile,
+                                    transactions = transactions,
+                                    categoriesWithItems = categoriesWithItems,
+                                    incomeStreams = streams,
+                                    pendingCaptures = pendingCapturedNotifications,
+                                    onToggleCleared = { tx -> viewModel.toggleTransactionCleared(tx) },
+                                    onSetAllCleared = { cleared -> viewModel.setAllOpenTransactionsCleared(cleared) },
+                                    onEditTransaction = { transaction ->
+                                        editingTransaction = transaction
+                                        showTransactionEditSheet = true
+                                    },
+                                    onReconcile = { actualBal, createAdj ->
+                                        viewModel.reconcileAccount(actualBal, createAdj)
+                                    },
+                                    onImportCsvRows = { rows, autoCreate -> viewModel.importCsvTransactions(rows, autoCreate) },
+                                    onApproveCaptureQuick = { capture -> viewModel.approveCapturedNotification(capture) },
+                                    onReviewCaptureInEditor = openCaptureInEditor,
+                                    onDismissCapture = { id -> viewModel.dismissCapturedNotification(id) },
+                                    onInjectSampleCapture = { viewModel.injectSampleCapturedNotification() },
+                                    onNavigateBack = { currentScreen = Screen.TRANSACTIONS }
                                 )
                             }
+                        }
                         }
                     }
                 }
@@ -886,6 +1046,31 @@ fun AppNavigation(
                         selectedItemForDetail = updated
                     }
                 },
+                onUpdateNote = { newNote ->
+                    selectedItemForDetail?.let { item ->
+                        val updated = item.copy(note = newNote)
+                        viewModel.saveEnvelopeItem(updated)
+                        selectedItemForDetail = updated
+                    }
+                },
+                onUpdateFund = { isRollover, startingBal, goal ->
+                    selectedItemForDetail?.let { item ->
+                        val updated = item.copy(
+                            rollover = isRollover,
+                            startingBalance = startingBal,
+                            savingsGoal = goal
+                        )
+                        viewModel.saveEnvelopeItem(updated)
+                        selectedItemForDetail = updated
+                    }
+                },
+                onToggleFavorite = { isFav ->
+                    selectedItemForDetail?.let { item ->
+                        val updated = item.copy(favorite = isFav)
+                        viewModel.saveEnvelopeItem(updated)
+                        selectedItemForDetail = updated
+                    }
+                },
                 onDeleteItem = {
                     selectedItemForDetail?.let { item ->
                         viewModel.deleteEnvelopeItem(item)
@@ -912,6 +1097,7 @@ fun AppNavigation(
                 onDismiss = { 
                     showTransactionEditSheet = false
                     editingTransaction = null
+                    pendingApprovalCaptureId = null
                 },
                 onConfirm = { type, amount, date, merchant, note, itemId, incomeStreamId ->
                     val transaction = editingTransaction?.copy(
@@ -936,6 +1122,10 @@ fun AppNavigation(
                         incomeStreamId = incomeStreamId
                     )
                     viewModel.saveTransaction(transaction)
+                    pendingApprovalCaptureId?.let { captureId ->
+                        viewModel.markCapturedNotificationApproved(captureId)
+                    }
+                    pendingApprovalCaptureId = null
                     showTransactionEditSheet = false
                     editingTransaction = null
                 },

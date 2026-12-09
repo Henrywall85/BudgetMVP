@@ -48,14 +48,36 @@ interface BudgetDao {
     @Delete
     suspend fun deleteEnvelopeItem(item: EnvelopeItem)
 
+    @Query("SELECT * FROM transaction_table WHERE householdId = :householdId")
+    suspend fun getTransactionsSync(householdId: String): List<BudgetTransaction>
+
     @Query("SELECT * FROM transaction_table WHERE householdId = :householdId ORDER BY date DESC")
     fun getAllTransactions(householdId: String): Flow<List<BudgetTransaction>>
 
     @Upsert
     suspend fun upsertTransaction(transaction: BudgetTransaction)
 
+    @Upsert
+    suspend fun upsertTransactions(transactions: List<BudgetTransaction>)
+
     @Delete
     suspend fun deleteTransaction(transaction: BudgetTransaction)
+
+    // --- Captured Bank Notifications (Local-only inbox) ---
+    @Query("SELECT * FROM captured_notification_table WHERE status = 'PENDING' ORDER BY capturedAtMillis DESC")
+    fun getPendingCapturedNotifications(): Flow<List<CapturedNotification>>
+
+    @Query("SELECT EXISTS(SELECT 1 FROM captured_notification_table WHERE dedupeKey = :dedupeKey LIMIT 1)")
+    suspend fun hasCapturedDedupeKey(dedupeKey: String): Boolean
+
+    @Upsert
+    suspend fun upsertCapturedNotification(notification: CapturedNotification)
+
+    @Query("UPDATE captured_notification_table SET status = :status WHERE id = :id")
+    suspend fun updateCapturedNotificationStatus(id: String, status: String)
+
+    @Query("DELETE FROM captured_notification_table WHERE status != 'PENDING'")
+    suspend fun purgeHandledCapturedNotifications()
 
     @Query("SELECT * FROM multi_income_table")
     suspend fun getAllLocalIncomeStreamsRaw(): List<IncomeStream>
@@ -200,10 +222,62 @@ interface BudgetDao {
 }
 
 @Database(
-    entities = [IncomeStream::class, BudgetCategory::class, EnvelopeItem::class, BudgetTransaction::class, UserProfile::class],
-    version = 25,
+    entities = [
+        IncomeStream::class,
+        BudgetCategory::class,
+        EnvelopeItem::class,
+        BudgetTransaction::class,
+        UserProfile::class,
+        CapturedNotification::class
+    ],
+    version = 28,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
     abstract fun budgetDao(): BudgetDao
+
+    companion object {
+        val MIGRATION_25_26 = object : androidx.room.migration.Migration(25, 26) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE envelope_item_table ADD COLUMN rollover INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE envelope_item_table ADD COLUMN startingBalance REAL NOT NULL DEFAULT 0.0")
+                db.execSQL("ALTER TABLE envelope_item_table ADD COLUMN savingsGoal REAL DEFAULT NULL")
+                db.execSQL("ALTER TABLE envelope_item_table ADD COLUMN favorite INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE user_profile_table ADD COLUMN checkingBuffer REAL NOT NULL DEFAULT 0.0")
+            }
+        }
+
+        val MIGRATION_26_27 = object : androidx.room.migration.Migration(26, 27) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE envelope_item_table ADD COLUMN note TEXT NOT NULL DEFAULT ''")
+            }
+        }
+
+        val MIGRATION_27_28 = object : androidx.room.migration.Migration(27, 28) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE transaction_table ADD COLUMN reconcileStatus TEXT NOT NULL DEFAULT 'UNCLEARED'")
+                db.execSQL("ALTER TABLE transaction_table ADD COLUMN source TEXT NOT NULL DEFAULT 'MANUAL'")
+                db.execSQL("ALTER TABLE user_profile_table ADD COLUMN reconciledBalance REAL NOT NULL DEFAULT 0.0")
+                db.execSQL("ALTER TABLE user_profile_table ADD COLUMN reconciledAt TEXT NOT NULL DEFAULT ''")
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS captured_notification_table (
+                        id TEXT NOT NULL PRIMARY KEY,
+                        packageName TEXT NOT NULL,
+                        appLabel TEXT NOT NULL,
+                        title TEXT NOT NULL,
+                        text TEXT NOT NULL,
+                        parsedAmount REAL NOT NULL,
+                        parsedMerchant TEXT NOT NULL,
+                        parsedType TEXT NOT NULL,
+                        capturedDate TEXT NOT NULL,
+                        capturedAtMillis INTEGER NOT NULL,
+                        status TEXT NOT NULL,
+                        dedupeKey TEXT NOT NULL
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+    }
 }

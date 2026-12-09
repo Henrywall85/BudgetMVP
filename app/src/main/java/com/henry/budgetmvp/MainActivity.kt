@@ -1,5 +1,6 @@
 package com.henry.budgetmvp
 
+import android.content.Context
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -9,9 +10,12 @@ import androidx.activity.viewModels
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import com.henry.budgetmvp.ui.navigation.AppNavigation
 import com.henry.budgetmvp.ui.theme.BudgetAppTheme
+import com.henry.budgetmvp.ui.theme.ThemeMode
 import com.henry.budgetmvp.viewmodel.AuthViewModel
 import com.henry.budgetmvp.viewmodel.BudgetViewModel
 import dagger.hilt.android.AndroidEntryPoint
@@ -27,13 +31,21 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
-            navigationBarStyle = SystemBarStyle.light(
+            navigationBarStyle = SystemBarStyle.auto(
                 android.graphics.Color.TRANSPARENT,
                 android.graphics.Color.TRANSPARENT
             )
         )
+        val prefs = getSharedPreferences("budget_prefs", Context.MODE_PRIVATE)
+        val savedTheme = try {
+            ThemeMode.valueOf(prefs.getString("theme_mode", ThemeMode.SYSTEM.name) ?: ThemeMode.SYSTEM.name)
+        } catch (_: Exception) {
+            ThemeMode.SYSTEM
+        }
+
         setContent {
             val user by authViewModel.userState.collectAsState()
+            var themeMode by remember { mutableStateOf(savedTheme) }
             
             val packageInfo = remember {
                 try {
@@ -49,11 +61,16 @@ class MainActivity : ComponentActivity() {
                 viewModel.setUserId(user?.uid, user?.email)
             }
 
-            BudgetAppTheme {
+            BudgetAppTheme(themeMode = themeMode) {
                 AppNavigation(
                     viewModel = viewModel,
                     authViewModel = authViewModel,
-                    versionName = versionName
+                    versionName = versionName,
+                    themeMode = themeMode,
+                    onThemeModeChange = { mode ->
+                        themeMode = mode
+                        prefs.edit().putString("theme_mode", mode.name).apply()
+                    }
                 )
             }
         }

@@ -2,10 +2,11 @@ package com.henry.budgetmvp.ui.screens
 
 import androidx.compose.animation.*
 import androidx.compose.animation.core.*
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.foundation.background
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -13,40 +14,47 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
-import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
-import androidx.compose.ui.input.pointer.pointerInput
-import sh.calvin.reorderable.ReorderableItem
-import sh.calvin.reorderable.rememberReorderableLazyListState
-import androidx.compose.ui.zIndex
-import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
-import kotlinx.coroutines.launch
-import androidx.compose.runtime.setValue
+import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.composables.icons.lucide.*
+import com.henry.budgetmvp.data.BudgetCategory
+import com.henry.budgetmvp.data.BudgetTransaction
 import com.henry.budgetmvp.data.CategoryWithItems
+import com.henry.budgetmvp.data.EnvelopeItem
 import com.henry.budgetmvp.data.IncomeStream
 import com.henry.budgetmvp.data.TransactionType
-import com.henry.budgetmvp.data.BudgetTransaction
 import com.henry.budgetmvp.ui.components.*
+import com.henry.budgetmvp.ui.theme.*
 import com.henry.budgetmvp.util.getMonthlyGoalForMonth
+import sh.calvin.reorderable.ReorderableItem
+import sh.calvin.reorderable.rememberReorderableLazyListState
 import java.time.LocalDate
+import java.time.LocalTime
 import java.time.YearMonth
+import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+import kotlin.math.abs
 
 @Composable
 fun BudgetScreen(
+    userName: String = "Henry",
+    userInitials: String = "HW",
     unassignedFunds: Double,
     currentDate: LocalDate,
     streams: List<IncomeStream>,
@@ -56,6 +64,8 @@ fun BudgetScreen(
     isSyncing: Boolean,
     versionName: String,
     collapsedCategories: List<String>,
+    onOpenMenu: () -> Unit = {},
+    onOpenIncome: () -> Unit = {},
     onPreviousMonth: () -> Unit,
     onNextMonth: () -> Unit,
     onMonthClick: () -> Unit,
@@ -64,11 +74,12 @@ fun BudgetScreen(
     onAddIncome: () -> Unit,
     onEditIncome: (IncomeStream) -> Unit,
     onAddCategory: () -> Unit,
-    onEditCategory: (com.henry.budgetmvp.data.BudgetCategory) -> Unit,
+    onEditCategory: (BudgetCategory) -> Unit,
     onAddItem: (String) -> Unit,
-    onEditItem: (com.henry.budgetmvp.data.EnvelopeItem) -> Unit,
+    onEditItem: (EnvelopeItem) -> Unit,
+    onToggleFavoriteItem: (EnvelopeItem, Boolean) -> Unit = { _, _ -> },
     onToggleCategory: (String) -> Unit,
-    onUpdateAllCategoryOrders: (List<com.henry.budgetmvp.data.BudgetCategory>) -> Unit = {},
+    onUpdateAllCategoryOrders: (List<BudgetCategory>) -> Unit = {},
     onAddTransaction: () -> Unit = {},
     onEditTransaction: (BudgetTransaction) -> Unit = {},
     onNavigateToUncategorizedTransactions: () -> Unit = {},
@@ -78,6 +89,12 @@ fun BudgetScreen(
     allTransactions: List<BudgetTransaction> = emptyList()
 ) {
     var viewMode by remember { mutableStateOf(0) } // 0: Planned, 1: Spent, 2: Remaining
+    var isFavoritesExpanded by remember { mutableStateOf(true) }
+    var showManageFavoritesSheet by remember { mutableStateOf(false) }
+
+    val favoriteItems = remember(categoriesWithItems) {
+        categoriesWithItems.flatMap { it.items }.filter { it.favorite }
+    }
 
     val spentByItemId = remember(filteredTransactions) {
         filteredTransactions.asSequence()
@@ -85,146 +102,111 @@ fun BudgetScreen(
             .groupBy { it.itemId!! }
             .mapValues { (_, txs) -> txs.sumOf { it.amount } }
     }
-    val todayDay = remember { LocalDate.now().dayOfMonth }
+
+    val today = remember { LocalDate.now() }
+    val todayDay = today.dayOfMonth
     val yearMonth = remember(currentDate) { YearMonth.from(currentDate) }
 
-    val localCategories = remember { androidx.compose.runtime.mutableStateListOf<CategoryWithItems>().apply { addAll(categoriesWithItems) } }
-    
-    val totalIncome = remember(streams, yearMonth) { streams.sumOf { it.getMonthlyGoalForMonth(yearMonth) } }
-    val totalPlanned = remember(categoriesWithItems) {
-        categoriesWithItems.sumOf { cat -> cat.items.sumOf { it.targetAmount } }
+    val greetingText = remember(userName) {
+        val hour = LocalTime.now(ZoneId.systemDefault()).hour
+        val period = when (hour) {
+            in 5..11 -> "Good Morning"
+            in 12..16 -> "Good Afternoon"
+            else -> "Good Evening"
+        }
+        val firstName = userName.trim().split(" ").firstOrNull().orEmpty().ifBlank { "Friend" }
+        "$period, $firstName"
+    }
+
+    val localCategories = remember {
+        mutableStateListOf<CategoryWithItems>().apply { addAll(categoriesWithItems) }
+    }
+
+    val totalIncome = remember(streams, yearMonth) {
+        streams.sumOf { it.getMonthlyGoalForMonth(yearMonth) }
     }
 
     val uncategorizedTransactions = remember(allTransactions, filteredTransactions) {
         val sourceList = if (allTransactions.isNotEmpty()) allTransactions else filteredTransactions
         sourceList.filter { it.type == TransactionType.EXPENSE && (it.itemId == null || it.itemId.isBlank()) }
     }
-    val totalUncategorizedSpent = remember(uncategorizedTransactions) {
-        uncategorizedTransactions.sumOf { it.amount }
-    }
 
-    androidx.compose.runtime.LaunchedEffect(uncategorizedTransactions.size) {
+    LaunchedEffect(uncategorizedTransactions.size) {
         if (uncategorizedTransactions.isEmpty() && isUncategorizedBubblesOpen) {
             onToggleUncategorizedBubbles(false)
         }
     }
 
-    Column(modifier = Modifier.fillMaxSize()) {
-        // (1) FIXED COMPACT EMERALD BANNER (Matching Home Page)
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+    ) {
+        // (1) MIDNIGHT NAVY TOP HEADER BAR (Initials | Greeting | Hamburger Menu)
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(Color(0xFF059669))
+                .background(NavyHeader)
                 .statusBarsPadding()
-                .padding(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 14.dp)
+                .padding(horizontal = 18.dp, vertical = 12.dp)
         ) {
-            Column {
-                // Month Switcher Row
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Surface(
+                    onClick = onOpenMenu,
+                    modifier = Modifier.size(40.dp),
+                    shape = CircleShape,
+                    color = Color.White
                 ) {
-                    IconButton(onClick = onPreviousMonth, modifier = Modifier.size(32.dp)) {
-                        Icon(Lucide.ChevronLeft, contentDescription = "Prev", tint = Color.White, modifier = Modifier.size(20.dp))
-                    }
-                    Text(
-                        text = currentDate.format(DateTimeFormatter.ofPattern("MMMM yyyy")).uppercase(),
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Black,
-                        color = Color.White,
-                        modifier = Modifier.clickable { onMonthClick() }
-                    )
-                    IconButton(onClick = onNextMonth, modifier = Modifier.size(32.dp)) {
-                        Icon(Lucide.ChevronRight, contentDescription = "Next", tint = Color.White, modifier = Modifier.size(20.dp))
-                    }
-                }
-
-                Spacer(modifier = Modifier.height(12.dp))
-
-                // Side-by-Side Stats
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column {
+                    Box(contentAlignment = Alignment.Center) {
                         Text(
-                            text = "$${"%,.2f".format(unassignedFunds)}",
-                            style = MaterialTheme.typography.titleLarge,
-                            fontWeight = FontWeight.Black,
-                            color = if (unassignedFunds < -0.001) Color(0xFFFFCDD2) else Color.White
+                            text = userInitials.ifBlank { "BQ" },
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = NavyHeader
                         )
-                        Surface(
-                            color = if (unassignedFunds < -0.001) Color(0xFFC62828) else Color.White.copy(alpha = 0.22f),
-                            shape = RoundedCornerShape(6.dp)
-                        ) {
-                            Text(
-                                text = when {
-                                    unassignedFunds < -0.001 -> "OVER BUDGET"
-                                    unassignedFunds > 0.001 -> "LEFT TO BUDGET"
-                                    else -> "✨ ALLOCATED ($0.00)"
-                                },
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = Color.White,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
-                            )
-                        }
-                    }
-
-                    Column(horizontalAlignment = Alignment.End) {
-                        Text("Income: $${"%,.0f".format(totalIncome)}", style = MaterialTheme.typography.labelSmall, color = Color.White.copy(alpha = 0.8f))
-                        Spacer(modifier = Modifier.height(2.dp))
-                        Text("Planned: $${"%,.0f".format(totalPlanned)}", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = Color.White)
                     }
                 }
 
-                Spacer(modifier = Modifier.height(10.dp))
-
-                // Slim 4dp Progress Bar
-                val allocatedRatio = if (totalIncome > 0) (totalPlanned / totalIncome).toFloat().coerceIn(0f, 1f) else 0f
-                LinearProgressIndicator(
-                    progress = { allocatedRatio },
-                    modifier = Modifier.fillMaxWidth().height(4.dp),
-                    color = if (unassignedFunds < -0.001) Color(0xFFFFCDD2) else Color.White,
-                    trackColor = Color.White.copy(alpha = 0.22f),
-                    strokeCap = StrokeCap.Round,
-                    drawStopIndicator = {},
-                    gapSize = 0.dp
+                Text(
+                    text = greetingText,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = Color.White,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(horizontal = 12.dp),
+                    textAlign = TextAlign.Center
                 )
+
+                IconButton(
+                    onClick = onOpenMenu,
+                    modifier = Modifier.size(40.dp)
+                ) {
+                    Icon(
+                        imageVector = Lucide.Menu,
+                        contentDescription = "Open Menu",
+                        tint = Color.White,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
             }
         }
 
-        // (2) FIXED 3-WAY MODE SWITCHER (Planned | Spent | Remaining)
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 10.dp)
-        ) {
-            SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                SegmentedButton(
-                    selected = viewMode == 0,
-                    onClick = { viewMode = 0 },
-                    shape = SegmentedButtonDefaults.itemShape(index = 0, count = 3),
-                    label = { Text("Planned", style = MaterialTheme.typography.labelSmall) }
-                )
-                SegmentedButton(
-                    selected = viewMode == 1,
-                    onClick = { viewMode = 1 },
-                    shape = SegmentedButtonDefaults.itemShape(index = 1, count = 3),
-                    label = { Text("Spent", style = MaterialTheme.typography.labelSmall) }
-                )
-                SegmentedButton(
-                    selected = viewMode == 2,
-                    onClick = { viewMode = 2 },
-                    shape = SegmentedButtonDefaults.itemShape(index = 2, count = 3),
-                    label = { Text("Remaining", style = MaterialTheme.typography.labelSmall) }
-                )
-            }
+        if (isSyncing) {
+            LinearProgressIndicator(
+                modifier = Modifier.fillMaxWidth().height(2.dp),
+                color = MintAccent,
+                trackColor = NavyHeader
+            )
         }
 
-        // (3) SCROLLABLE CONTENT AREA
+        // (2) SCROLLABLE CONTENT AREA
         val lazyListState = rememberLazyListState()
         val reorderableLazyListState = rememberReorderableLazyListState(lazyListState) { from, to ->
             val fromCatIndex = localCategories.indexOfFirst { it.category.id == from.key }
@@ -237,7 +219,7 @@ fun BudgetScreen(
         }
 
         val isAnyDragging = reorderableLazyListState.isAnyItemDragging
-        androidx.compose.runtime.LaunchedEffect(categoriesWithItems, isAnyDragging) {
+        LaunchedEffect(categoriesWithItems, isAnyDragging) {
             if (!isAnyDragging) {
                 val updatedMap = categoriesWithItems.associateBy { it.category.id }
                 val currentIds = localCategories.map { it.category.id }.toSet()
@@ -262,215 +244,219 @@ fun BudgetScreen(
             LazyColumn(
                 state = lazyListState,
                 modifier = Modifier.fillMaxSize(),
-                verticalArrangement = Arrangement.spacedBy(20.dp),
-                contentPadding = PaddingValues(bottom = 170.dp)
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+                contentPadding = PaddingValues(top = 16.dp, bottom = 128.dp)
             ) {
-
-            // THE "CREATE BUDGET" SCREEN
-            if (streams.isEmpty() && categoriesWithItems.isEmpty() && hasAnyBudgetData) {
-                item {
-                    Column(
-                        modifier = Modifier.fillMaxWidth().padding(top = 16.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(16.dp)
-                    ) {
-                        Text(
-                            text = "Lets create your ${currentDate.format(DateTimeFormatter.ofPattern("MMMM"))} budget.",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Button(
-                            onClick = onCreateBudget,
-                            modifier = Modifier.height(56.dp),
-                            shape = MaterialTheme.shapes.medium
-                        ) {
-                            Text("Create ${currentDate.format(DateTimeFormatter.ofPattern("MMMM"))} budget")
-                        }
-                        
-                        TextButton(onClick = onStartFromScratch) {
-                            Text("Start from scratch")
-                        }
-                    }
-                }
-            } else {
-                // (3) MULTIPLE INCOME DETAILS CARDS
-                item {
-                    Column(modifier = Modifier.padding(horizontal = 16.dp)) {
-                        Text(
-                            text = "INCOME SOURCES",
-                            fontWeight = FontWeight.ExtraBold,
-                            style = MaterialTheme.typography.labelLarge,
-                            modifier = Modifier.padding(bottom = 12.dp),
-                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.7f)
-                        )
-                        
-                        Card(
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(20.dp),
-                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                            elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
-                        ) {
-                            Column {
-                                if (streams.isEmpty()) {
-                                    Column(
-                                        modifier = Modifier.fillMaxWidth().padding(24.dp),
-                                        horizontalAlignment = Alignment.CenterHorizontally,
-                                        verticalArrangement = Arrangement.spacedBy(12.dp)
-                                    ) {
-                                        Text(
-                                            text = "No income sources configured yet.",
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
-                                        )
-
-                                        OutlinedButton(
-                                            onClick = onAddIncome,
-                                            colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.primary),
-                                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
-                                        ) {
-                                            Icon(Lucide.Plus, contentDescription = null, modifier = Modifier.size(18.dp))
-                                            Spacer(modifier = Modifier.width(8.dp))
-                                            Text("Get Started")
-                                        }
-                                    }
-                                } else {
-                                    streams.forEachIndexed { index, stream ->
-                                        val streamTransactions = filteredTransactions.asSequence()
-                                            .filter { it.type == TransactionType.INCOME && it.incomeStreamId == stream.id }
-                                            .toList()
-                                        
-                                        val receivedAmount = streamTransactions.sumOf { it.amount }
-
-                                        IncomeDetailsCard(
-                                            stream = stream,
-                                            receivedAmount = receivedAmount,
-                                            currentDate = currentDate,
-                                            onClick = { onEditIncome(stream) }
-                                        )
-                                        if (index < streams.lastIndex) {
-                                            HorizontalDivider(
-                                                modifier = Modifier.padding(horizontal = 16.dp),
-                                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
-                                            )
-                                        }
-                                    }
-                                    
-                                    Box(
-                                        modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 16.dp, top = 8.dp),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        TextButton(
-                                            onClick = onAddIncome,
-                                            modifier = Modifier.fillMaxWidth()
-                                        ) {
-                                            Icon(Lucide.Plus, contentDescription = null, modifier = Modifier.size(16.dp))
-                                            Spacer(modifier = Modifier.width(6.dp))
-                                            Text("Add Income Source", style = MaterialTheme.typography.labelLarge)
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
+                // (A) HERO CREDIT-CARD BUDGET / INCOME CARD
+                item(key = "budget_credit_card_hero") {
+                    BudgetCreditCardHero(
+                        currentDate = currentDate,
+                        todayYear = today.year,
+                        totalIncome = totalIncome,
+                        unassignedFunds = unassignedFunds,
+                        streamCount = streams.size,
+                        onPreviousMonth = onPreviousMonth,
+                        onNextMonth = onNextMonth,
+                        onMonthClick = onMonthClick,
+                        onCardClick = onOpenIncome,
+                        onAddIncomeClick = onAddIncome,
+                        modifier = Modifier.padding(horizontal = 16.dp)
+                    )
                 }
 
-                // (4) BUDGET CATEGORIES & ENVELOPE ITEMS
-                if (categoriesWithItems.isEmpty()) {
-                    item {
+                // (B) CREATE BUDGET EMPTY-MONTH STATE
+                if (streams.isEmpty() && categoriesWithItems.isEmpty() && hasAnyBudgetData) {
+                    item(key = "create_budget_prompt") {
                         Card(
-                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-                            shape = RoundedCornerShape(20.dp),
-                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                            elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp),
+                            shape = RoundedCornerShape(18.dp),
+                            colors = CardDefaults.cardColors(containerColor = NavyCardSurface),
+                            border = BorderStroke(1.dp, NavyCardBorder)
                         ) {
                             Column(
-                                modifier = Modifier.fillMaxWidth().padding(24.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(24.dp),
                                 horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(12.dp)
+                                verticalArrangement = Arrangement.spacedBy(14.dp)
                             ) {
                                 Text(
-                                    text = "No categories created yet.",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
+                                    text = "Ready to set up ${currentDate.format(DateTimeFormatter.ofPattern("MMMM"))}?",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color.White,
+                                    textAlign = TextAlign.Center
                                 )
-
-                                OutlinedButton(
-                                    onClick = onAddCategory,
-                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
+                                Button(
+                                    onClick = onCreateBudget,
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = MintAccent,
+                                        contentColor = MintOnAccent
+                                    ),
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier.fillMaxWidth().height(48.dp)
                                 ) {
-                                    Icon(Lucide.Plus, contentDescription = null, modifier = Modifier.size(18.dp))
-                                    Spacer(modifier = Modifier.width(8.dp))
-                                    Text("Create Category")
+                                    Text(
+                                        text = "Copy Previous Month",
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                                TextButton(onClick = onStartFromScratch) {
+                                    Text(
+                                        text = "Start from scratch",
+                                        color = NavyTextMuted
+                                    )
                                 }
                             }
                         }
                     }
                 } else {
-                    items(localCategories, key = { it.category.id }) { categoryWithItems ->
-                        ReorderableItem(
-                            state = reorderableLazyListState,
-                            key = categoryWithItems.category.id
-                        ) { isDragging ->
-                            val isExpanded = !collapsedCategories.contains(categoryWithItems.category.id)
+                    // (C) COMPACT VIEW MODE STRIP (Planned | Spent | Remaining) + Pin Favorites shortcut
+                    item(key = "view_mode_strip") {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f))
+                                    .padding(3.dp),
+                                horizontalArrangement = Arrangement.spacedBy(3.dp)
+                            ) {
+                                val modes = listOf("Planned", "Spent", "Remaining")
+                                modes.forEachIndexed { index, label ->
+                                    val selected = viewMode == index
+                                    Box(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .clip(RoundedCornerShape(9.dp))
+                                            .background(if (selected) NavyCardSurface else Color.Transparent)
+                                            .clickable { viewMode = index }
+                                            .padding(vertical = 7.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = label,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                            color = if (selected) Color.White else MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                            }
 
-                            val cardScale by animateFloatAsState(
-                                targetValue = if (isDragging) 1.03f else 1f,
-                                animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
-                                label = "card_drag_scale"
-                            )
-                            val cardElevation by animateDpAsState(
-                                targetValue = if (isDragging) 12.dp else 2.dp,
-                                label = "card_drag_elevation"
-                            )
+                            if (categoriesWithItems.any { it.items.isNotEmpty() }) {
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Surface(
+                                    onClick = { showManageFavoritesSheet = true },
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = if (favoriteItems.isNotEmpty()) NavyCardSurface else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Icon(
+                                            imageVector = Lucide.Star,
+                                            contentDescription = "Manage Favorites",
+                                            tint = if (favoriteItems.isNotEmpty()) StatusAmber else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(15.dp)
+                                        )
+                                        if (favoriteItems.isNotEmpty()) {
+                                            Spacer(modifier = Modifier.width(4.dp))
+                                            Text(
+                                                text = "${favoriteItems.size}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.Bold,
+                                                color = Color.White
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
 
+                    // (D) PINNED FAVORITES CARD (Only rendered when user has pinned favorites)
+                    if (favoriteItems.isNotEmpty()) {
+                        item(key = "pinned_favorites_section") {
                             Card(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(horizontal = 16.dp)
-                                    .animateItem()
-                                    .longPressDraggableHandle(
-                                        onDragStopped = {
-                                            val finalCategories = localCategories.map { it.category }
-                                            onUpdateAllCategoryOrders(finalCategories)
-                                        }
-                                    )
-                                    .graphicsLayer {
-                                        scaleX = cardScale
-                                        scaleY = cardScale
-                                    },
-                                shape = RoundedCornerShape(20.dp),
-                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                                elevation = CardDefaults.cardElevation(defaultElevation = cardElevation),
-                                border = BorderStroke(
-                                    if (isDragging) 2.dp else 1.dp,
-                                    if (isDragging) Color(0xFF059669) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
-                                )
+                                    .padding(horizontal = 16.dp),
+                                shape = RoundedCornerShape(16.dp),
+                                colors = CardDefaults.cardColors(containerColor = NavyCardSurface),
+                                elevation = CardDefaults.cardElevation(defaultElevation = 3.dp),
+                                border = BorderStroke(1.dp, StatusAmber.copy(alpha = 0.35f))
                             ) {
-                                Column(modifier = Modifier.padding(bottom = if (isExpanded) 8.dp else 0.dp)) {
-                                    val catPlanned = categoryWithItems.items.sumOf { it.targetAmount }
-                                    val catSpent = categoryWithItems.items.sumOf { spentByItemId[it.id] ?: 0.0 }
+                                Column(modifier = Modifier.padding(bottom = if (isFavoritesExpanded) 8.dp else 0.dp)) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable { isFavoritesExpanded = !isFavoritesExpanded }
+                                            .padding(start = 16.dp, end = 12.dp, top = 12.dp, bottom = 12.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Icon(
+                                                imageVector = Lucide.Star,
+                                                contentDescription = null,
+                                                tint = StatusAmber,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(10.dp))
+                                            Column {
+                                                Text(
+                                                    text = "Favorites",
+                                                    style = MaterialTheme.typography.titleSmall,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = Color.White
+                                                )
+                                                Text(
+                                                    text = "${favoriteItems.size} pinned envelopes",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = NavyTextMuted
+                                                )
+                                            }
+                                        }
 
-                                    CategoryHeader(
-                                        category = categoryWithItems.category,
-                                        isExpanded = isExpanded,
-                                        plannedAmount = catPlanned,
-                                        spentAmount = catSpent,
-                                        viewMode = viewMode,
-                                        onToggleExpand = { onToggleCategory(categoryWithItems.category.id) },
-                                        onEditCategory = { onEditCategory(categoryWithItems.category) }
-                                    )
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            TextButton(
+                                                onClick = { showManageFavoritesSheet = true },
+                                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                                modifier = Modifier.height(28.dp)
+                                            ) {
+                                                Text(
+                                                    text = "Edit",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = MintAccent
+                                                )
+                                            }
+                                            Icon(
+                                                imageVector = if (isFavoritesExpanded) Lucide.ChevronUp else Lucide.ChevronDown,
+                                                contentDescription = null,
+                                                tint = NavyTextMuted,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                    }
 
-                                    if (isExpanded) {
+                                    if (isFavoritesExpanded) {
                                         HorizontalDivider(
-                                            modifier = Modifier.padding(horizontal = 0.dp),
-                                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+                                            modifier = Modifier.padding(horizontal = 16.dp),
+                                            color = NavyCardBorder
                                         )
-
-                                        categoryWithItems.items.forEachIndexed { index, item ->
+                                        favoriteItems.forEachIndexed { index, item ->
                                             val spentAmount = spentByItemId[item.id] ?: 0.0
-
                                             EnvelopeItemRow(
                                                 item = item,
                                                 spentAmount = spentAmount,
@@ -478,25 +464,11 @@ fun BudgetScreen(
                                                 viewMode = viewMode,
                                                 onClick = { onEditItem(item) }
                                             )
-                                            if (index < categoryWithItems.items.lastIndex) {
+                                            if (index < favoriteItems.lastIndex) {
                                                 HorizontalDivider(
                                                     modifier = Modifier.padding(horizontal = 16.dp),
-                                                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+                                                    color = NavyCardBorder.copy(alpha = 0.6f)
                                                 )
-                                            }
-                                        }
-                                        
-                                        Box(
-                                            modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 8.dp),
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            TextButton(
-                                                onClick = { onAddItem(categoryWithItems.category.id) },
-                                                modifier = Modifier.fillMaxWidth()
-                                            ) {
-                                                Icon(Lucide.Plus, contentDescription = null, modifier = Modifier.size(16.dp))
-                                                Spacer(modifier = Modifier.width(6.dp))
-                                                Text("Add Item", style = MaterialTheme.typography.labelLarge)
                                             }
                                         }
                                     }
@@ -505,24 +477,182 @@ fun BudgetScreen(
                         }
                     }
 
-                    item {
-                        Box(
-                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            OutlinedButton(
-                                onClick = onAddCategory,
-                                modifier = Modifier.fillMaxWidth(),
-                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.3f))
+                    // (E) BUDGET CATEGORIES & ENVELOPE ITEMS (Midnight Navy Cards)
+                    if (categoriesWithItems.isEmpty()) {
+                        item(key = "no_categories_empty") {
+                            Card(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp),
+                                shape = RoundedCornerShape(16.dp),
+                                colors = CardDefaults.cardColors(containerColor = NavyCardSurface),
+                                border = BorderStroke(1.dp, NavyCardBorder)
                             ) {
-                                Icon(Lucide.Plus, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text("Add New Category", style = MaterialTheme.typography.labelLarge)
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(24.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Text(
+                                        text = "No categories created yet",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = Color.White
+                                    )
+                                    Text(
+                                        text = "Tap Add Category below to build your envelopes.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = NavyTextMuted,
+                                        textAlign = TextAlign.Center
+                                    )
+                                }
+                            }
+                        }
+                    } else {
+                        items(localCategories, key = { it.category.id }) { categoryWithItems ->
+                            ReorderableItem(
+                                state = reorderableLazyListState,
+                                key = categoryWithItems.category.id
+                            ) { isDragging ->
+                                val isExpanded = !collapsedCategories.contains(categoryWithItems.category.id)
+
+                                val cardScale by animateFloatAsState(
+                                    targetValue = if (isDragging) 1.03f else 1f,
+                                    animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+                                    label = "card_drag_scale"
+                                )
+                                val cardElevation by animateDpAsState(
+                                    targetValue = if (isDragging) 12.dp else 3.dp,
+                                    label = "card_drag_elevation"
+                                )
+
+                                Card(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 16.dp)
+                                        .animateItem()
+                                        .longPressDraggableHandle(
+                                            onDragStopped = {
+                                                val finalCategories = localCategories.map { it.category }
+                                                onUpdateAllCategoryOrders(finalCategories)
+                                            }
+                                        )
+                                        .graphicsLayer {
+                                            scaleX = cardScale
+                                            scaleY = cardScale
+                                        },
+                                    shape = RoundedCornerShape(16.dp),
+                                    colors = CardDefaults.cardColors(containerColor = NavyCardSurface),
+                                    elevation = CardDefaults.cardElevation(defaultElevation = cardElevation),
+                                    border = BorderStroke(
+                                        if (isDragging) 2.dp else 1.dp,
+                                        if (isDragging) MintAccent else NavyCardBorder
+                                    )
+                                ) {
+                                    Column(modifier = Modifier.padding(bottom = if (isExpanded) 6.dp else 0.dp)) {
+                                        val catPlanned = categoryWithItems.items.sumOf { it.targetAmount }
+                                        val catSpent = categoryWithItems.items.sumOf { spentByItemId[it.id] ?: 0.0 }
+
+                                        CategoryHeader(
+                                            category = categoryWithItems.category,
+                                            isExpanded = isExpanded,
+                                            plannedAmount = catPlanned,
+                                            spentAmount = catSpent,
+                                            viewMode = viewMode,
+                                            onToggleExpand = { onToggleCategory(categoryWithItems.category.id) },
+                                            onEditCategory = { onEditCategory(categoryWithItems.category) }
+                                        )
+
+                                        if (isExpanded) {
+                                            HorizontalDivider(
+                                                modifier = Modifier.padding(horizontal = 16.dp),
+                                                color = NavyCardBorder.copy(alpha = 0.7f)
+                                            )
+
+                                            categoryWithItems.items.forEachIndexed { index, item ->
+                                                val spentAmount = spentByItemId[item.id] ?: 0.0
+
+                                                EnvelopeItemRow(
+                                                    item = item,
+                                                    spentAmount = spentAmount,
+                                                    todayDay = todayDay,
+                                                    viewMode = viewMode,
+                                                    onClick = { onEditItem(item) }
+                                                )
+                                                if (index < categoryWithItems.items.lastIndex) {
+                                                    HorizontalDivider(
+                                                        modifier = Modifier.padding(horizontal = 16.dp),
+                                                        color = NavyCardBorder.copy(alpha = 0.45f)
+                                                    )
+                                                }
+                                            }
+
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(horizontal = 16.dp, vertical = 2.dp),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                TextButton(
+                                                    onClick = { onAddItem(categoryWithItems.category.id) },
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    colors = ButtonDefaults.textButtonColors(contentColor = MintAccent)
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Lucide.Plus,
+                                                        contentDescription = null,
+                                                        modifier = Modifier.size(15.dp)
+                                                    )
+                                                    Spacer(modifier = Modifier.width(6.dp))
+                                                    Text(
+                                                        text = "Add Item",
+                                                        style = MaterialTheme.typography.labelMedium,
+                                                        fontWeight = FontWeight.SemiBold
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
-                    item {
-                        Spacer(modifier = Modifier.height(16.dp))
+
+                    // (F) DASHED "Add Category" BUTTON (Matching Mockup)
+                    item(key = "dashed_add_category_button") {
+                        val outlineColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.55f)
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp)
+                                .height(54.dp)
+                                .clip(RoundedCornerShape(16.dp))
+                                .clickable { onAddCategory() },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Canvas(modifier = Modifier.fillMaxSize()) {
+                                drawRoundRect(
+                                    color = outlineColor,
+                                    cornerRadius = CornerRadius(16.dp.toPx(), 16.dp.toPx()),
+                                    style = Stroke(
+                                        width = 1.5.dp.toPx(),
+                                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(14f, 10f), 0f)
+                                    )
+                                )
+                            }
+                            Text(
+                                text = "Add Category",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Medium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f)
+                            )
+                        }
+                    }
+
+                    item(key = "version_footer") {
+                        Spacer(modifier = Modifier.height(6.dp))
                         Text(
                             text = "Version $versionName",
                             style = MaterialTheme.typography.labelSmall,
@@ -533,172 +663,414 @@ fun BudgetScreen(
                     }
                 }
             }
-        }
 
-        if (isSyncing) {
-            LinearProgressIndicator(
-                modifier = Modifier.fillMaxWidth(),
-                color = MaterialTheme.colorScheme.secondary
+            // (3) UNCATEGORIZED TRANSACTIONS BUBBLES & SONAR FAB (Bottom-Start so it doesn't collide with bottom-end Quick-Add FAB)
+            val navBarInset = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+
+            val fabBottomPaddingAnimated by animateDpAsState(
+                targetValue = if (isUncategorizedBubblesOpen) navBarInset + 12.dp else bottomPadding + 16.dp,
+                animationSpec = tween(durationMillis = 400, easing = FastOutSlowInEasing),
+                label = "fab_bottom_padding"
             )
-        }
 
-        val navBarInset = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+            val fabSizeAnimated by animateDpAsState(
+                targetValue = if (isUncategorizedBubblesOpen) 44.dp else 52.dp,
+                animationSpec = tween(durationMillis = 400, easing = FastOutSlowInEasing),
+                label = "fab_size"
+            )
 
-        val fabBottomPaddingAnimated by animateDpAsState(
-            targetValue = if (isUncategorizedBubblesOpen) navBarInset + 12.dp else bottomPadding + 16.dp,
-            animationSpec = tween(durationMillis = 400, easing = FastOutSlowInEasing),
-            label = "fab_bottom_padding"
-        )
+            val bubblesBottomPaddingAnimated by animateDpAsState(
+                targetValue = if (isUncategorizedBubblesOpen) navBarInset + 72.dp else bottomPadding + 78.dp,
+                animationSpec = tween(durationMillis = 400, easing = FastOutSlowInEasing),
+                label = "bubbles_bottom_padding"
+            )
 
-        val fabSizeAnimated by animateDpAsState(
-            targetValue = if (isUncategorizedBubblesOpen) 44.dp else 52.dp,
-            animationSpec = tween(durationMillis = 400, easing = FastOutSlowInEasing),
-            label = "fab_size"
-        )
-
-        val bubblesBottomPaddingAnimated by animateDpAsState(
-            targetValue = if (isUncategorizedBubblesOpen) navBarInset + 72.dp else bottomPadding + 78.dp,
-            animationSpec = tween(durationMillis = 400, easing = FastOutSlowInEasing),
-            label = "bubbles_bottom_padding"
-        )
-
-        androidx.compose.animation.AnimatedVisibility(
-            visible = uncategorizedTransactions.isNotEmpty() && isUncategorizedBubblesOpen,
-            enter = fadeIn(animationSpec = tween(400, easing = FastOutSlowInEasing)) + slideInVertically(initialOffsetY = { it / 2 }, animationSpec = tween(400, easing = FastOutSlowInEasing)),
-            exit = fadeOut(animationSpec = tween(350, easing = FastOutSlowInEasing)) + slideOutVertically(targetOffsetY = { it / 2 }, animationSpec = tween(350, easing = FastOutSlowInEasing)),
-            modifier = Modifier
-                .fillMaxWidth()
-                .align(Alignment.BottomCenter)
-        ) {
-            Box(
+            androidx.compose.animation.AnimatedVisibility(
+                visible = uncategorizedTransactions.isNotEmpty() && isUncategorizedBubblesOpen,
+                enter = fadeIn(animationSpec = tween(400, easing = FastOutSlowInEasing)) +
+                    slideInVertically(initialOffsetY = { it / 2 }, animationSpec = tween(400, easing = FastOutSlowInEasing)),
+                exit = fadeOut(animationSpec = tween(350, easing = FastOutSlowInEasing)) +
+                    slideOutVertically(targetOffsetY = { it / 2 }, animationSpec = tween(350, easing = FastOutSlowInEasing)),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(bottom = bubblesBottomPaddingAnimated)
+                    .align(Alignment.BottomCenter)
             ) {
-                androidx.compose.foundation.lazy.LazyRow(
-                    contentPadding = PaddingValues(horizontal = 16.dp),
-                    horizontalArrangement = Arrangement.spacedBy(14.dp),
-                    modifier = Modifier.fillMaxWidth()
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = bubblesBottomPaddingAnimated)
                 ) {
-                    items(uncategorizedTransactions) { tx ->
-                        Surface(
-                            modifier = Modifier
-                                .size(116.dp)
-                                .clickable { onEditTransaction(tx) },
-                            shape = CircleShape,
-                            color = MaterialTheme.colorScheme.surface,
-                            shadowElevation = 8.dp,
-                            border = BorderStroke(2.dp, Color(0xFFEF6C00).copy(alpha = 0.6f))
-                        ) {
-                            Column(
+                    androidx.compose.foundation.lazy.LazyRow(
+                        contentPadding = PaddingValues(horizontal = 16.dp),
+                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        items(uncategorizedTransactions) { tx ->
+                            Surface(
                                 modifier = Modifier
-                                    .fillMaxSize()
-                                    .padding(8.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.Center
+                                    .size(116.dp)
+                                    .clickable { onEditTransaction(tx) },
+                                shape = CircleShape,
+                                color = NavyCardSurface,
+                                shadowElevation = 8.dp,
+                                border = BorderStroke(2.dp, Color(0xFFEF6C00).copy(alpha = 0.7f))
                             ) {
-                                val dateStr = try {
-                                    LocalDate.parse(tx.date).format(DateTimeFormatter.ofPattern("MMM d")).uppercase()
-                                } catch (e: Exception) { tx.date.uppercase() }
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .padding(8.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.Center
+                                ) {
+                                    val dateStr = try {
+                                        LocalDate.parse(tx.date).format(DateTimeFormatter.ofPattern("MMM d")).uppercase()
+                                    } catch (e: Exception) { tx.date.uppercase() }
 
-                                Text(
-                                    text = dateStr,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    color = Color(0xFFEF6C00)
+                                    Text(
+                                        text = dateStr,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = Color(0xFFFFB74D)
+                                    )
+
+                                    Text(
+                                        text = "-$${"%,.2f".format(tx.amount)}",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.Black,
+                                        color = Color.White
+                                    )
+
+                                    val subText = if (tx.merchant.isNotBlank()) tx.merchant else if (tx.note.isNotBlank()) tx.note else "Quick Expense"
+                                    Text(
+                                        text = subText,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = NavyTextMuted,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            val infiniteTransition = rememberInfiniteTransition(label = "sonar_pulse")
+            val pulseScale by infiniteTransition.animateFloat(
+                initialValue = 1f,
+                targetValue = 1.45f,
+                animationSpec = infiniteRepeatable(
+                    animation = tween(durationMillis = 1400, easing = LinearEasing),
+                    repeatMode = RepeatMode.Restart
+                ),
+                label = "sonar_scale"
+            )
+            val pulseAlpha by infiniteTransition.animateFloat(
+                initialValue = 0.55f,
+                targetValue = 0f,
+                animationSpec = infiniteRepeatable(
+                    animation = tween(durationMillis = 1400, easing = LinearEasing),
+                    repeatMode = RepeatMode.Restart
+                ),
+                label = "sonar_alpha"
+            )
+
+            if (uncategorizedTransactions.isNotEmpty()) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .padding(start = 20.dp, bottom = fabBottomPaddingAnimated)
+                ) {
+                    if (!isUncategorizedBubblesOpen) {
+                        Box(
+                            modifier = Modifier
+                                .size(52.dp)
+                                .graphicsLayer {
+                                    scaleX = pulseScale
+                                    scaleY = pulseScale
+                                    alpha = pulseAlpha
+                                }
+                                .background(Color(0xFFEF6C00), shape = CircleShape)
+                        )
+                    }
+
+                    FloatingActionButton(
+                        onClick = { onToggleUncategorizedBubbles(!isUncategorizedBubblesOpen) },
+                        modifier = Modifier.size(fabSizeAnimated),
+                        containerColor = if (isUncategorizedBubblesOpen) NavyCardSurface else Color(0xFFEF6C00),
+                        contentColor = Color.White,
+                        shape = CircleShape,
+                        elevation = FloatingActionButtonDefaults.elevation(defaultElevation = 6.dp)
+                    ) {
+                        AnimatedContent(
+                            targetState = isUncategorizedBubblesOpen,
+                            transitionSpec = {
+                                (fadeIn() + scaleIn()).togetherWith(fadeOut() + scaleOut())
+                            },
+                            label = "fab_close_transition"
+                        ) { isExpanded ->
+                            if (isExpanded) {
+                                Icon(
+                                    imageVector = Lucide.X,
+                                    contentDescription = "Close Uncategorized Bubbles",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(20.dp)
                                 )
-
+                            } else {
                                 Text(
-                                    text = "-$${"%,.2f".format(tx.amount)}",
+                                    text = "${uncategorizedTransactions.size}",
                                     style = MaterialTheme.typography.titleMedium,
                                     fontWeight = FontWeight.Black,
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-
-                                val subText = if (tx.merchant.isNotBlank()) tx.merchant else if (tx.note.isNotBlank()) tx.note else "Quick Expense"
-                                Text(
-                                    text = subText,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
-                                    maxLines = 1,
-                                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                                    color = Color.White
                                 )
                             }
                         }
                     }
                 }
             }
+
+            if (showManageFavoritesSheet) {
+                SelectFavoritesSheet(
+                    categoriesWithItems = categoriesWithItems,
+                    onDismiss = { showManageFavoritesSheet = false },
+                    onToggleFavorite = { item, isFav ->
+                        onToggleFavoriteItem(item, isFav)
+                    }
+                )
+            }
         }
+    }
+}
 
-        val infiniteTransition = rememberInfiniteTransition(label = "sonar_pulse")
-        val pulseScale by infiniteTransition.animateFloat(
-            initialValue = 1f,
-            targetValue = 1.45f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(durationMillis = 1400, easing = LinearEasing),
-                repeatMode = RepeatMode.Restart
-            ),
-            label = "sonar_scale"
-        )
-        val pulseAlpha by infiniteTransition.animateFloat(
-            initialValue = 0.55f,
-            targetValue = 0f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(durationMillis = 1400, easing = LinearEasing),
-                repeatMode = RepeatMode.Restart
-            ),
-            label = "sonar_alpha"
-        )
+@Composable
+private fun BudgetCreditCardHero(
+    currentDate: LocalDate,
+    todayYear: Int,
+    totalIncome: Double,
+    unassignedFunds: Double,
+    streamCount: Int,
+    onPreviousMonth: () -> Unit,
+    onNextMonth: () -> Unit,
+    onMonthClick: () -> Unit,
+    onCardClick: () -> Unit,
+    onAddIncomeClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val monthTitle = remember(currentDate, todayYear) {
+        val pattern = if (currentDate.year == todayYear) "MMMM" else "MMMM yyyy"
+        currentDate.format(DateTimeFormatter.ofPattern(pattern)).uppercase()
+    }
 
-        if (uncategorizedTransactions.isNotEmpty()) {
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .padding(bottom = fabBottomPaddingAnimated)
-            ) {
-                if (!isUncategorizedBubblesOpen) {
-                    Box(
-                        modifier = Modifier
-                            .size(52.dp)
-                            .graphicsLayer {
-                                scaleX = pulseScale
-                                scaleY = pulseScale
-                                alpha = pulseAlpha
-                            }
-                            .background(Color(0xFFEF6C00), shape = CircleShape)
+    val isOverBudget = unassignedFunds < -0.001
+    val isZeroBasedDone = abs(unassignedFunds) <= 0.001 && totalIncome > 0.0
+    val displayUnassigned = if (abs(unassignedFunds) < 0.001) 0.0 else unassignedFunds
+
+    val heroSubtitle = when {
+        isOverBudget -> "OVER BUDGET"
+        isZeroBasedDone -> "READY TO ASSIGN"
+        else -> "READY TO ASSIGN"
+    }
+
+    val statusText = when {
+        totalIncome <= 0.0 -> "Tap card to add your income"
+        isZeroBasedDone -> "Every dollar has a job this month"
+        isOverBudget -> "Over budget by $${"%,.2f".format(-unassignedFunds)}"
+        else -> "Assign remaining funds to reach $0"
+    }
+    val statusColor = when {
+        isOverBudget -> CoralSoft
+        totalIncome <= 0.0 -> NavyTextMuted
+        else -> MintAccent
+    }
+
+    var cumulativeDrag by remember { mutableFloatStateOf(0f) }
+
+    Surface(
+        modifier = modifier
+            .fillMaxWidth()
+            .pointerInput(currentDate) {
+                detectHorizontalDragGestures(
+                    onDragStart = { cumulativeDrag = 0f },
+                    onHorizontalDrag = { _, dragAmount ->
+                        cumulativeDrag += dragAmount
+                    },
+                    onDragEnd = {
+                        if (cumulativeDrag > 90f) {
+                            onPreviousMonth()
+                        } else if (cumulativeDrag < -90f) {
+                            onNextMonth()
+                        }
+                        cumulativeDrag = 0f
+                    }
+                )
+            }
+            .clickable { onCardClick() },
+        shape = RoundedCornerShape(20.dp),
+        color = NavyCardSurface,
+        shadowElevation = 6.dp,
+        border = BorderStroke(1.dp, NavyCardBorder)
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(
+                    brush = Brush.radialGradient(
+                        colors = listOf(NavyCardGlow, NavyCardSurface),
+                        center = Offset(520f, 240f),
+                        radius = 680f
                     )
+                )
+                .padding(horizontal = 18.dp, vertical = 16.dp)
+        ) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                // Top Row: Month (Left) + Total Income (Right)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.Top
+                ) {
+                    Text(
+                        text = monthTitle,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = Color(0xFFD6DAE8),
+                        letterSpacing = 0.6.sp,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .clickable { onMonthClick() }
+                            .padding(vertical = 2.dp)
+                    )
+
+                    Column(
+                        horizontalAlignment = Alignment.End,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable { onCardClick() }
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                text = "TOTAL INCOME",
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                color = NavyTextMuted,
+                                letterSpacing = 0.7.sp
+                            )
+                            Spacer(modifier = Modifier.width(2.dp))
+                            Icon(
+                                imageVector = Lucide.ChevronRight,
+                                contentDescription = "Manage Income",
+                                tint = NavyTextMuted,
+                                modifier = Modifier.size(12.dp)
+                            )
+                        }
+                        Text(
+                            text = "$${"%,.2f".format(totalIncome)}",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = Color.White
+                        )
+                    }
                 }
 
-                FloatingActionButton(
-                    onClick = { onToggleUncategorizedBubbles(!isUncategorizedBubblesOpen) },
-                    modifier = Modifier.size(fabSizeAnimated),
-                    containerColor = if (isUncategorizedBubblesOpen) MaterialTheme.colorScheme.onSurface.copy(alpha = 0.85f) else Color(0xFFEF6C00),
-                    contentColor = Color.White,
-                    shape = CircleShape,
-                    elevation = FloatingActionButtonDefaults.elevation(defaultElevation = 6.dp)
+                Spacer(modifier = Modifier.height(14.dp))
+
+                // Center Row: <  Hero Amount  >
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    AnimatedContent(
-                        targetState = isUncategorizedBubblesOpen,
-                        transitionSpec = {
-                            (fadeIn() + scaleIn()).togetherWith(fadeOut() + scaleOut())
-                        },
-                        label = "fab_close_transition"
-                    ) { isExpanded ->
-                        if (isExpanded) {
+                    IconButton(
+                        onClick = onPreviousMonth,
+                        modifier = Modifier.size(36.dp)
+                    ) {
+                        Icon(
+                            imageVector = Lucide.ChevronLeft,
+                            contentDescription = "Previous Month",
+                            tint = NavyTextMuted,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text(
+                            text = if (isOverBudget) "-$${"%,.2f".format(-displayUnassigned)}" else "$${"%,.2f".format(displayUnassigned)}",
+                            style = MaterialTheme.typography.displaySmall.copy(
+                                fontSize = 36.sp,
+                                lineHeight = 42.sp,
+                                fontWeight = FontWeight.Bold
+                            ),
+                            color = if (isOverBudget) CoralSoft else Color.White,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = heroSubtitle,
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                            color = if (isOverBudget) CoralSoft.copy(alpha = 0.85f) else NavyTextMuted,
+                            letterSpacing = 0.9.sp
+                        )
+                    }
+
+                    IconButton(
+                        onClick = onNextMonth,
+                        modifier = Modifier.size(36.dp)
+                    ) {
+                        Icon(
+                            imageVector = Lucide.ChevronRight,
+                            contentDescription = "Next Month",
+                            tint = NavyTextMuted,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(18.dp))
+
+                // Bottom Row: Status Text (Left) + "+ Add Income" Mint Pill (Right)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = statusText,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Medium,
+                        color = statusColor,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(end = 10.dp)
+                    )
+
+                    Surface(
+                        onClick = onAddIncomeClick,
+                        shape = RoundedCornerShape(50),
+                        color = MintAccent
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
                             Icon(
-                                imageVector = Lucide.X,
-                                contentDescription = "Close Uncategorized Bubbles",
-                                tint = Color.White,
-                                modifier = Modifier.size(20.dp)
+                                imageVector = Lucide.Plus,
+                                contentDescription = null,
+                                tint = MintOnAccent,
+                                modifier = Modifier.size(13.dp)
                             )
-                        } else {
+                            Spacer(modifier = Modifier.width(4.dp))
                             Text(
-                                text = "${uncategorizedTransactions.size}",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Black,
-                                color = Color.White
+                                text = "Add Income",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = MintOnAccent
                             )
                         }
                     }
@@ -706,5 +1078,4 @@ fun BudgetScreen(
             }
         }
     }
-}
 }

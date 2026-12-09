@@ -279,6 +279,195 @@ class BudgetRepository @Inject constructor(
         }
     }
 
+    suspend fun saveTransactionsBatch(transactions: List<BudgetTransaction>): SyncResult {
+        if (transactions.isEmpty()) return SyncResult.Synced
+        return try {
+            dao.upsertTransactions(transactions)
+            if (!NetworkChecker.isNetworkAvailable(context)) return SyncResult.LocalOnly
+            try {
+                firestore.saveTransactionsBatch(transactions)
+                SyncResult.Synced
+            } catch (ignored: Exception) {
+                SyncResult.LocalOnly
+            }
+        } catch (e: Exception) {
+            SyncResult.Error(e.localizedMessage ?: "Local database error")
+        }
+    }
+
+    data class StatementImportOutcome(
+        val syncResult: SyncResult,
+        val importedCount: Int,
+        val createdCategoriesCount: Int,
+        val createdItemsCount: Int,
+        val createdIncomeCount: Int
+    )
+
+    suspend fun importStatementWithAutoCreate(
+        householdId: String,
+        userId: String,
+        rows: List<com.henry.budgetmvp.util.ParsedCsvTransaction>,
+        autoCreateMissing: Boolean
+    ): StatementImportOutcome {
+        if (rows.isEmpty()) {
+            return StatementImportOutcome(SyncResult.Synced, 0, 0, 0, 0)
+        }
+
+        var createdCategories = 0
+        var createdItems = 0
+        var createdIncome = 0
+        val transactionsToSave = mutableListOf<BudgetTransaction>()
+
+        val rowsByMonth = rows.groupBy { row ->
+            if (row.date.length >= 7) row.date.substring(0, 7)
+            else java.time.LocalDate.now().format(java.time.format.DateTimeFormatter.ofPattern("yyyy-MM"))
+        }
+
+        for ((monthYear, monthRows) in rowsByMonth) {
+            val existingCategories = dao.getCategoriesSync(householdId, monthYear).toMutableList()
+            val existingItems = dao.getEnvelopeItemsSync(householdId, monthYear).toMutableList()
+            val existingStreams = dao.getIncomeStreamsSync(householdId, monthYear).toMutableList()
+
+            val catByName = existingCategories.associateBy { it.name.trim().lowercase() }.toMutableMap()
+            val itemByCatAndName = existingItems
+                .associateBy { Pair(it.categoryId, it.name.trim().lowercase()) }
+                .toMutableMap()
+            val itemById = existingItems.associateBy { it.id }.toMutableMap()
+            var nextDisplayOrder = (existingCategories.maxOfOrNull { it.displayOrder } ?: -1) + 1
+
+            // Pre-compute sums per auto-created (categoryName, itemName) so newly created envelopes start with sensible planned targets
+            val autoCreateTargets = mutableMapOf<Pair<String, String>, Double>()
+            if (autoCreateMissing) {
+                monthRows.filter { it.type == TransactionType.EXPENSE && it.suggestedItemId == null }.forEach { row ->
+                    val catName = row.suggestedCategoryName?.takeIf { it.isNotBlank() } ?: "Other"
+                    val itemName = row.suggestedItemName?.takeIf { it.isNotBlank() } ?: "Miscellaneous"
+                    val key = catName.trim().lowercase() to itemName.trim().lowercase()
+                    autoCreateTargets[key] = (autoCreateTargets[key] ?: 0.0) + row.amount
+                }
+            }
+
+            // Auto-create an IncomeStream if this month has imported deposits and zero income streams
+            val incomeRows = monthRows.filter { it.type == TransactionType.INCOME }
+            var fallbackStreamId: String? = existingStreams.firstOrNull()?.id
+            if (autoCreateMissing && incomeRows.isNotEmpty() && existingStreams.isEmpty()) {
+                val totalDeposits = incomeRows.sumOf { it.amount }
+                val newStream = IncomeStream(
+                    id = java.util.UUID.randomUUID().toString(),
+                    userId = userId,
+                    householdId = householdId,
+                    monthYear = monthYear,
+                    sourceName = "Bank Deposits",
+                    monthlyAmount = kotlin.math.round(totalDeposits * 100.0) / 100.0,
+                    payScheduleType = "MONTHLY"
+                )
+                saveIncomeStream(newStream)
+                existingStreams.add(newStream)
+                fallbackStreamId = newStream.id
+                createdIncome++
+            }
+
+            for (row in monthRows) {
+                val isPdf = row.note.contains("PDF", ignoreCase = true)
+                var finalItemId: String? = null
+                var finalStreamId: String? = null
+
+                if (row.type == TransactionType.EXPENSE) {
+                    val explicitId = row.suggestedItemId
+                    if (explicitId != null) {
+                        finalItemId = explicitId
+                    } else if (autoCreateMissing) {
+                        val catName = row.suggestedCategoryName?.takeIf { it.isNotBlank() } ?: "Other"
+                        val itemName = row.suggestedItemName?.takeIf { it.isNotBlank() } ?: "Miscellaneous"
+                        val catKey = catName.trim().lowercase()
+                        val itemKey = itemName.trim().lowercase()
+
+                        // 1. Find or create BudgetCategory for this month
+                        val category = catByName[catKey] ?: BudgetCategory(
+                            id = java.util.UUID.randomUUID().toString(),
+                            userId = userId,
+                            householdId = householdId,
+                            monthYear = monthYear,
+                            name = catName,
+                            displayOrder = nextDisplayOrder++
+                        ).also { newCat ->
+                            saveCategory(newCat)
+                            catByName[catKey] = newCat
+                            existingCategories.add(newCat)
+                            createdCategories++
+                        }
+
+                        // 2. Find or create EnvelopeItem inside that category
+                        val existingEnv = itemByCatAndName[Pair(category.id, itemKey)]
+                            ?: existingItems.firstOrNull { it.name.trim().equals(itemName.trim(), ignoreCase = true) }
+
+                        val envelope = existingEnv ?: run {
+                            val rawTarget = autoCreateTargets[catKey to itemKey] ?: row.amount
+                            val cleanTarget = kotlin.math.round(rawTarget * 100.0) / 100.0
+                            EnvelopeItem(
+                                id = java.util.UUID.randomUUID().toString(),
+                                userId = userId,
+                                householdId = householdId,
+                                monthYear = monthYear,
+                                categoryId = category.id,
+                                name = itemName,
+                                targetAmount = cleanTarget,
+                                allocatedAmount = cleanTarget
+                            ).also { newItem ->
+                                saveEnvelopeItem(newItem)
+                                itemByCatAndName[Pair(category.id, itemKey)] = newItem
+                                itemById[newItem.id] = newItem
+                                existingItems.add(newItem)
+                                createdItems++
+                            }
+                        }
+                        finalItemId = envelope.id
+                    }
+                } else {
+                    finalStreamId = row.suggestedIncomeStreamId ?: fallbackStreamId
+                }
+
+                transactionsToSave.add(
+                    BudgetTransaction(
+                        id = java.util.UUID.randomUUID().toString(),
+                        userId = userId,
+                        householdId = householdId,
+                        type = row.type,
+                        amount = row.amount,
+                        date = row.date,
+                        merchant = row.merchant,
+                        note = row.note.ifBlank { "Imported statement" },
+                        itemId = finalItemId,
+                        incomeStreamId = finalStreamId,
+                        reconcileStatus = ReconcileStatus.CLEARED,
+                        source = if (isPdf) TransactionSource.PDF_IMPORT else TransactionSource.CSV_IMPORT
+                    )
+                )
+            }
+        }
+
+        val syncResult = saveTransactionsBatch(transactionsToSave)
+        return StatementImportOutcome(
+            syncResult = syncResult,
+            importedCount = transactionsToSave.size,
+            createdCategoriesCount = createdCategories,
+            createdItemsCount = createdItems,
+            createdIncomeCount = createdIncome
+        )
+    }
+
+    // --- Captured Bank Notifications (Local Inbox) ---
+    fun getPendingCapturedNotifications(): Flow<List<CapturedNotification>> {
+        return dao.getPendingCapturedNotifications()
+    }
+
+    suspend fun upsertCapturedNotification(notification: CapturedNotification) {
+        dao.upsertCapturedNotification(notification)
+    }
+
+    suspend fun updateCapturedNotificationStatus(id: String, status: String) {
+        dao.updateCapturedNotificationStatus(id, status)
+    }
+
     suspend fun deleteTransaction(transaction: BudgetTransaction): SyncResult {
         return try {
             dao.deleteTransaction(transaction)
@@ -334,6 +523,10 @@ class BudgetRepository @Inject constructor(
             val income = dao.getIncomeStreamsSync(householdId, fromMonth)
             val categories = dao.getCategoriesSync(householdId, fromMonth)
             val items = dao.getEnvelopeItemsSync(householdId, fromMonth)
+            val allTransactions = dao.getTransactionsSync(householdId)
+            val fromMonthExpenses = allTransactions.filter { tx ->
+                tx.type == TransactionType.EXPENSE && tx.date.startsWith(fromMonth)
+            }
 
             income.forEach { stream ->
                 val newStream = stream.copy(id = java.util.UUID.randomUUID().toString(), monthYear = toMonth)
@@ -346,10 +539,23 @@ class BudgetRepository @Inject constructor(
                 saveCategory(newCategory)
 
                 items.filter { it.categoryId == category.id }.forEach { item ->
+                    val carriedBalance = if (item.rollover) {
+                        val spentInFromMonth = fromMonthExpenses
+                            .filter { tx ->
+                                tx.itemId == item.id ||
+                                (tx.merchant.isNotBlank() && tx.merchant.trim().equals(item.name.trim(), ignoreCase = true))
+                            }
+                            .sumOf { it.amount }
+                        (item.startingBalance + item.targetAmount - spentInFromMonth).coerceAtLeast(0.0)
+                    } else {
+                        0.0
+                    }
+
                     val newItem = item.copy(
                         id = java.util.UUID.randomUUID().toString(),
                         categoryId = newCategoryId,
-                        monthYear = toMonth
+                        monthYear = toMonth,
+                        startingBalance = carriedBalance
                     )
                     saveEnvelopeItem(newItem)
                 }

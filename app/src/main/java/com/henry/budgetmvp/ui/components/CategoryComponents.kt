@@ -45,6 +45,7 @@ import com.henry.budgetmvp.data.BudgetCategory
 import com.henry.budgetmvp.data.BudgetTransaction
 import com.henry.budgetmvp.data.EnvelopeItem
 import com.henry.budgetmvp.data.TransactionType
+import com.henry.budgetmvp.ui.theme.*
 import com.henry.budgetmvp.util.ThousandsSeparatorTransformation
 import java.time.Instant
 import java.time.LocalDate
@@ -63,18 +64,18 @@ fun CategoryHeader(
     onToggleExpand: () -> Unit,
     onEditCategory: () -> Unit
 ) {
-    val categoryIcon = remember(category.name) {
-        getCategoryIcon(category.name)
+    val (categoryIcon, iconTint) = remember(category.name) {
+        getCategoryIconAndTint(category.name)
     }
 
     val (headerValue, headerLabel, headerColor) = when (viewMode) {
-        1 -> Triple("$${"%,.0f".format(spentAmount)}", "spent", MaterialTheme.colorScheme.primary)
+        1 -> Triple("$${"%,.0f".format(spentAmount)}", "spent", NavyTextMuted)
         2 -> {
             val rem = plannedAmount - spentAmount
-            val color = if (rem < 0) Color(0xFFC62828) else Color(0xFF2E7D32)
+            val color = if (rem < -0.001) CoralSoft else MintAccent
             Triple("$${"%,.0f".format(rem)}", "remaining", color)
         }
-        else -> Triple("$${"%,.0f".format(plannedAmount)}", "planned", MaterialTheme.colorScheme.primary)
+        else -> Triple("$${"%,.0f".format(plannedAmount)}", "planned", NavyTextMuted)
     }
 
     Surface(
@@ -90,57 +91,48 @@ fun CategoryHeader(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                // Icon Badge
+                // Vibrant Category Icon Badge (Matching Mockup)
                 Box(
                     modifier = Modifier
-                        .size(36.dp)
-                        .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.1f), CircleShape),
+                        .size(34.dp)
+                        .background(iconTint.copy(alpha = 0.16f), CircleShape),
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
                         imageVector = categoryIcon,
                         contentDescription = null,
                         modifier = Modifier.size(18.dp),
-                        tint = MaterialTheme.colorScheme.primary
+                        tint = iconTint
                     )
                 }
-                
+
                 Spacer(modifier = Modifier.width(12.dp))
-                
+
                 Column {
                     Text(
-                        text = category.name.uppercase(),
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.Black,
-                        color = MaterialTheme.colorScheme.primary
+                        text = category.name,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White
                     )
                     Text(
                         text = "$headerValue $headerLabel",
                         style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.Bold,
+                        fontWeight = FontWeight.Medium,
                         color = headerColor
                     )
                 }
-                
-                Spacer(modifier = Modifier.width(8.dp))
-                
-                Icon(
-                    imageVector = if (isExpanded) Lucide.ChevronUp else Lucide.ChevronDown,
-                    contentDescription = if (isExpanded) "Collapse" else "Expand",
-                    modifier = Modifier.size(20.dp),
-                    tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)
-                )
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 IconButton(
                     onClick = onEditCategory,
-                    modifier = Modifier.size(28.dp)
+                    modifier = Modifier.size(32.dp)
                 ) {
                     Icon(
                         imageVector = Lucide.EllipsisVertical,
                         contentDescription = "Edit Category",
                         modifier = Modifier.size(18.dp),
-                        tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)
+                        tint = Color.White.copy(alpha = 0.75f)
                     )
                 }
             }
@@ -148,18 +140,24 @@ fun CategoryHeader(
     }
 }
 
-private fun getCategoryIcon(name: String): androidx.compose.ui.graphics.vector.ImageVector {
+private fun getCategoryIconAndTint(name: String): Pair<androidx.compose.ui.graphics.vector.ImageVector, Color> {
     val lower = name.lowercase()
     return when {
-        lower.contains("housing") || lower.contains("rent") || lower.contains("mortgage") || lower.contains("home") -> Lucide.House
-        lower.contains("food") || lower.contains("grocer") || lower.contains("dining") || lower.contains("eat") -> Lucide.Utensils
-        lower.contains("transport") || lower.contains("car") || lower.contains("gas") || lower.contains("fuel") || lower.contains("auto") -> Lucide.Car
-        lower.contains("utilit") || lower.contains("electric") || lower.contains("water") || lower.contains("gas") || lower.contains("trash") -> Lucide.Zap
-        lower.contains("personal") || lower.contains("fun") || lower.contains("entertainment") || lower.contains("hobby") || lower.contains("gift") -> Lucide.Smile
-        lower.contains("health") || lower.contains("insuranc") || lower.contains("medical") -> Lucide.Activity
-        lower.contains("save") || lower.contains("invest") || lower.contains("debt") || lower.contains("loan") -> Lucide.TrendingUp
-        else -> Lucide.Tag
+        lower.contains("housing") || lower.contains("rent") || lower.contains("mortgage") || lower.contains("home") -> Lucide.House to Color(0xFF60A5FA)
+        lower.contains("food") || lower.contains("grocer") || lower.contains("dining") || lower.contains("eat") -> Lucide.Utensils to Color(0xFFFB923C)
+        lower.contains("transport") || lower.contains("car") || lower.contains("gas") || lower.contains("fuel") || lower.contains("auto") -> Lucide.Car to Color(0xFF38BDF8)
+        lower.contains("utilit") || lower.contains("electric") || lower.contains("water") || lower.contains("hydro") || lower.contains("trash") -> Lucide.Lightbulb to Color(0xFFFACC15)
+        lower.contains("personal") || lower.contains("fun") || lower.contains("entertainment") || lower.contains("hobby") || lower.contains("gift") -> Lucide.Smile to Color(0xFFC084FC)
+        lower.contains("health") || lower.contains("insuranc") || lower.contains("medical") -> Lucide.HeartPulse to Color(0xFFFB7185)
+        lower.contains("save") || lower.contains("invest") || lower.contains("debt") || lower.contains("loan") || lower.contains("fund") -> Lucide.TrendingUp to MintAccent
+        else -> Lucide.Tag to MintAccent
     }
+}
+
+private fun formatCompactAmount(amount: Double): String {
+    val clean = if (kotlin.math.abs(amount) < 0.001) 0.0 else amount
+    val isWhole = kotlin.math.abs(clean - kotlin.math.round(clean)) < 0.005
+    return if (isWhole) "$${"%,.0f".format(clean)}" else "$${"%,.2f".format(clean)}"
 }
 
 @Composable
@@ -171,153 +169,189 @@ fun EnvelopeItemRow(
     onClick: () -> Unit
 ) {
     val goalAmount = item.targetAmount
-    val spentRatio = if (goalAmount > 0) (spentAmount / goalAmount).toFloat() else 0f
-    
-    val isOverBudget = spentAmount > goalAmount + 0.001
-    val percentSpent = (spentRatio * 100).toInt()
+    val totalAvailable = if (item.rollover) item.startingBalance + goalAmount else goalAmount
+    val fundBalance = totalAvailable - spentAmount
+    val spentRatio = if (totalAvailable > 0) (spentAmount / totalAvailable).toFloat() else 0f
+    val hasSavingsGoal = item.rollover && (item.savingsGoal ?: 0.0) > 0.0
+    val savingsGoalRatio = if (hasSavingsGoal) (fundBalance / item.savingsGoal!!).toFloat().coerceIn(0f, 1f) else 0f
 
-    val (primaryLabel, primaryValue, primaryColor) = when (viewMode) {
-        1 -> Triple("spent", "$${"%,.2f".format(spentAmount)}", if (isOverBudget) Color(0xFFC62828) else MaterialTheme.colorScheme.primary)
+    val isOverBudget = spentAmount > totalAvailable + 0.001
+    val percentSpent = if (hasSavingsGoal) (savingsGoalRatio * 100).toInt() else (spentRatio * 100).toInt()
+
+    val (primaryValue, primaryColor) = when (viewMode) {
+        1 -> formatCompactAmount(spentAmount) to if (isOverBudget) CoralSoft else Color.White
         2 -> {
-            val remaining = goalAmount - spentAmount
-            val clampedRem = if (kotlin.math.abs(remaining) < 0.001) 0.0 else remaining
-            val color = if (clampedRem < 0) Color(0xFFC62828) else Color(0xFF2E7D32)
-            Triple("remaining", "$${"%,.2f".format(clampedRem)}", color)
+            val clampedRem = if (kotlin.math.abs(fundBalance) < 0.001) 0.0 else fundBalance
+            val color = when {
+                clampedRem < -0.001 -> CoralSoft
+                item.rollover -> Color(0xFF2DD4BF)
+                else -> MintAccent
+            }
+            (if (clampedRem < -0.001) "-${formatCompactAmount(-clampedRem)}" else formatCompactAmount(clampedRem)) to color
         }
-        else -> Triple("planned", "$${"%,.2f".format(goalAmount)}", MaterialTheme.colorScheme.primary)
+        else -> formatCompactAmount(goalAmount) to Color.White
     }
-    
+
     val progressColor = when {
-        spentRatio > 1.0f -> Color(0xFFC62828) // Red
-        spentRatio > 0.8f -> Color(0xFFEF6C00) // Orange
-        else -> Color(0xFF2E7D32) // Green
+        isOverBudget -> CoralSoft
+        item.rollover -> Color(0xFF2DD4BF)
+        spentRatio > 0.85f -> Color(0xFFFBBF24)
+        else -> MintAccent
     }
+
+    val barProgress = if (hasSavingsGoal) savingsGoalRatio else spentRatio.coerceIn(0f, 1f)
 
     // Due Date Logic
     val dueStatus = remember(item.dueDay, todayDay, spentAmount, goalAmount) {
         val dueDay = item.dueDay ?: return@remember null
         val daysUntil = dueDay - todayDay
-        
+
         when {
             daysUntil < 0 && spentAmount < goalAmount -> "Overdue"
             daysUntil == 0 -> "Due Today"
-            daysUntil in 1..5 -> "Due in $daysUntil days"
+            daysUntil in 1..5 -> "Due in ${daysUntil}d"
             else -> "Due ${dueDay}${getOrdinalSuffix(dueDay)}"
         }
     }
-    
-    val dueBadgeColor = when (dueStatus) {
-        "Overdue", "Due Today" -> Color(0xFFC62828)
-        "Due in 1 days", "Due in 2 days", "Due in 3 days", "Due in 4 days", "Due in 5 days" -> Color(0xFFEF6C00)
-        else -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
+
+    val dueBadgeColor = when {
+        dueStatus == "Overdue" || dueStatus == "Due Today" -> CoralSoft
+        dueStatus?.startsWith("Due in") == true -> Color(0xFFFBBF24)
+        else -> NavyTextMuted
     }
 
     Box(
         modifier = Modifier
             .fillMaxWidth()
             .clickable { onClick() }
-            .padding(horizontal = 16.dp, vertical = 14.dp),
+            .padding(horizontal = 16.dp, vertical = 12.dp),
     ) {
         Column {
+            // Top Row: Name + Solid Mint % Pill (+ optional Fund/Star) | Right-aligned crisp Amount
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Column {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            text = item.name,
-                            style = MaterialTheme.typography.bodyLarge,
-                            fontWeight = FontWeight.Medium,
-                            color = MaterialTheme.colorScheme.onSurface
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.weight(1f).padding(end = 8.dp)
+                ) {
+                    if (item.favorite) {
+                        Icon(
+                            imageVector = Lucide.Star,
+                            contentDescription = "Favorite",
+                            tint = StatusAmber,
+                            modifier = Modifier.size(13.dp)
                         )
-                        
-                        Spacer(modifier = Modifier.width(8.dp))
-                        
-                        Surface(
-                            color = progressColor.copy(alpha = 0.1f),
-                            contentColor = progressColor,
-                            shape = MaterialTheme.shapes.extraSmall
-                        ) {
-                            Text(
-                                text = "$percentSpent%",
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.Bold,
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                            )
-                        }
+                        Spacer(modifier = Modifier.width(5.dp))
                     }
-                    
-                    if (dueStatus != null) {
-                        Spacer(modifier = Modifier.height(4.dp))
+
+                    Text(
+                        text = item.name,
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Medium,
+                        color = Color.White,
+                        maxLines = 1,
+                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                    )
+
+                    Spacer(modifier = Modifier.width(8.dp))
+
+                    // Solid Mint/Semantic Percentage Pill (Matching Mockup: [50%], [25%])
+                    Surface(
+                        color = progressColor,
+                        contentColor = MintOnAccent,
+                        shape = RoundedCornerShape(50)
+                    ) {
+                        Text(
+                            text = "$percentSpent%",
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                            fontWeight = FontWeight.ExtraBold,
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 1.dp)
+                        )
+                    }
+
+                    if (item.rollover) {
+                        Spacer(modifier = Modifier.width(6.dp))
                         Surface(
-                            color = dueBadgeColor.copy(alpha = 0.1f),
-                            contentColor = dueBadgeColor,
-                            shape = MaterialTheme.shapes.extraSmall
+                            color = Color(0xFF2DD4BF).copy(alpha = 0.16f),
+                            contentColor = Color(0xFF2DD4BF),
+                            shape = RoundedCornerShape(50)
                         ) {
-                            Text(
-                                text = dueStatus,
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.SemiBold,
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                            )
+                            Row(
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Lucide.PiggyBank,
+                                    contentDescription = "Rollover Fund",
+                                    modifier = Modifier.size(10.dp)
+                                )
+                                Spacer(modifier = Modifier.width(3.dp))
+                                Text(
+                                    text = "FUND",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
+                                    fontWeight = FontWeight.ExtraBold
+                                )
+                            }
                         }
                     }
                 }
 
-                Column(horizontalAlignment = Alignment.End) {
-                    Text(
-                        text = primaryLabel,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Text(
-                        text = primaryValue,
-                        style = MaterialTheme.typography.bodyLarge,
-                        fontWeight = FontWeight.Bold,
-                        color = primaryColor
-                    )
-                }
+                Text(
+                    text = primaryValue,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = primaryColor
+                )
             }
-            
-            Spacer(modifier = Modifier.height(10.dp))
-            
+
+            Spacer(modifier = Modifier.height(8.dp))
+
+            // Slim Sleek Progress Bar (Matching Mockup)
             LinearProgressIndicator(
-                progress = { spentRatio.coerceIn(0f, 1f) },
-                modifier = Modifier.fillMaxWidth().height(10.dp),
+                progress = { barProgress },
+                modifier = Modifier.fillMaxWidth().height(5.dp),
                 color = progressColor,
-                trackColor = Color(0xFFE5E7EB),
+                trackColor = NavyTrack,
                 strokeCap = StrokeCap.Round,
                 drawStopIndicator = {},
                 gapSize = 0.dp
             )
-            
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Text(
-                    text = "$${"%,.2f".format(spentAmount)} spent of $${"%,.2f".format(goalAmount)}",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    fontWeight = FontWeight.Medium
-                )
-                if (isOverBudget) {
+
+            // Compact Contextual Sub-Row (only when there is spent activity, rollover, or due date)
+            if (spentAmount > 0.001 || item.rollover || dueStatus != null) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    val leftSubtext = when {
+                        item.rollover && item.startingBalance > 0 ->
+                            "Rollover ${formatCompactAmount(item.startingBalance)} + ${formatCompactAmount(goalAmount)}"
+                        dueStatus != null && spentAmount <= 0.001 -> dueStatus
+                        else -> "${formatCompactAmount(spentAmount)} spent"
+                    }
                     Text(
-                        text = "OVER BY $${"%,.2f".format(spentAmount - goalAmount)}",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = Color(0xFFC62828),
-                        fontWeight = FontWeight.Black
+                        text = leftSubtext,
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                        color = if (dueStatus != null && spentAmount <= 0.001) dueBadgeColor else NavyTextMuted,
+                        fontWeight = FontWeight.Normal
                     )
-                } else {
-                    val remaining = goalAmount - spentAmount
+
+                    val rightTextAndColor: Pair<String, Color> = when {
+                        isOverBudget -> "Over by ${formatCompactAmount(spentAmount - totalAvailable)}" to CoralSoft
+                        hasSavingsGoal -> "${formatCompactAmount(fundBalance)} / ${formatCompactAmount(item.savingsGoal!!)} goal" to Color(0xFF2DD4BF)
+                        item.rollover -> "${formatCompactAmount(fundBalance)} balance" to Color(0xFF2DD4BF)
+                        dueStatus != null && spentAmount > 0.001 -> dueStatus to dueBadgeColor
+                        else -> "${formatCompactAmount(goalAmount - spentAmount)} left" to NavyTextMuted
+                    }
                     Text(
-                        text = "$${"%,.2f".format(if (kotlin.math.abs(remaining) < 0.001) 0.0 else remaining)} left",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = Color(0xFF2E7D32),
-                        fontWeight = FontWeight.Bold
+                        text = rightTextAndColor.first,
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                        color = rightTextAndColor.second,
+                        fontWeight = if (isOverBudget) FontWeight.Bold else FontWeight.Medium
                     )
                 }
             }
@@ -346,8 +380,6 @@ fun DueDateSheet(
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var selectedDueDay by remember { mutableIntStateOf(initialDueDay ?: 1) }
-    var repeatMonthly by remember { mutableStateOf(true) }
-    var remindMe by remember { mutableStateOf(false) }
 
     var showCalendarPicker by remember { mutableStateOf(false) }
 
@@ -457,55 +489,23 @@ fun DueDateSheet(
 
                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f))
 
-                        // Row 2: Repeat Monthly
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Text(
-                                text = "Repeat Monthly",
-                                style = MaterialTheme.typography.bodyLarge,
-                                fontWeight = FontWeight.Medium
-                            )
-                            Switch(
-                                checked = repeatMonthly,
-                                onCheckedChange = { repeatMonthly = it },
-                                colors = SwitchDefaults.colors(
-                                    checkedThumbColor = Color.White,
-                                    checkedTrackColor = Color(0xFF0F172A) // Dark Navy
-                                )
-                            )
-                        }
-
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f))
-
-                        // Row 3: Remind Me
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(horizontal = 16.dp, vertical = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "Remind Me",
-                                    style = MaterialTheme.typography.bodyLarge,
-                                    fontWeight = FontWeight.Medium
-                                )
-                                Text(
-                                    text = "We'll notify you three days before it's due.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
-                                )
-                            }
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Switch(
-                                checked = remindMe,
-                                onCheckedChange = { remindMe = it }
+                            Icon(
+                                imageVector = Lucide.Repeat,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Text(
+                                text = "Repeats on this day each month when copied to a new budget.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
                     }
@@ -581,6 +581,334 @@ fun DueDateSheet(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
+fun FundSettingsSheet(
+    itemName: String,
+    initialRollover: Boolean,
+    initialStartingBalance: Double,
+    initialSavingsGoal: Double?,
+    plannedThisMonth: Double,
+    spentThisMonth: Double,
+    onDismiss: () -> Unit,
+    onSave: (Boolean, Double, Double?) -> Unit
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var isRollover by remember { mutableStateOf(initialRollover) }
+    var startingBalanceText by remember {
+        mutableStateOf(if (initialStartingBalance > 0) "%.2f".format(initialStartingBalance) else "")
+    }
+    var savingsGoalText by remember {
+        mutableStateOf(initialSavingsGoal?.takeIf { it > 0 }?.let { "%.2f".format(it) } ?: "")
+    }
+    val commaTransformation = remember { ThousandsSeparatorTransformation() }
+
+    val parsedStarting = startingBalanceText.toDoubleOrNull() ?: 0.0
+    val parsedGoal = savingsGoalText.toDoubleOrNull()?.takeIf { it > 0.0 }
+    val previewBalance = (if (isRollover) parsedStarting else 0.0) + plannedThisMonth - spentThisMonth
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        dragHandle = null,
+        containerColor = MaterialTheme.colorScheme.background,
+        contentWindowInsets = { WindowInsets(0) }
+    ) {
+        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 20.dp, vertical = 16.dp)
+                    .imePadding(),
+                verticalArrangement = Arrangement.spacedBy(16.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .width(40.dp)
+                        .height(4.dp)
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.3f))
+                        .align(Alignment.CenterHorizontally)
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Lucide.PiggyBank, contentDescription = null, tint = Color(0xFF0D9488), modifier = Modifier.size(24.dp))
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Column {
+                            Text("Rollover Fund", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                            Text(itemName, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                    IconButton(onClick = onDismiss, modifier = Modifier.size(32.dp)) {
+                        Icon(Lucide.X, contentDescription = "Close")
+                    }
+                }
+
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(18.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Make this a Rollover Fund", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.bodyLarge)
+                            Text(
+                                "Leftover balance automatically carries into next month when you create a new budget.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Switch(
+                            checked = isRollover,
+                            onCheckedChange = { isRollover = it },
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = Color.White,
+                                checkedTrackColor = Color(0xFF0D9488)
+                            )
+                        )
+                    }
+                }
+
+                if (isRollover) {
+                    OutlinedTextField(
+                        value = startingBalanceText,
+                        onValueChange = { input ->
+                            if (input.count { it == '.' } <= 1 && input.all { it.isDigit() || it == '.' }) {
+                                startingBalanceText = input
+                            }
+                        },
+                        label = { Text("Starting Balance (Carried Over)") },
+                        placeholder = { Text("$0.00") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Next),
+                        visualTransformation = commaTransformation,
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true
+                    )
+
+                    OutlinedTextField(
+                        value = savingsGoalText,
+                        onValueChange = { input ->
+                            if (input.count { it == '.' } <= 1 && input.all { it.isDigit() || it == '.' }) {
+                                savingsGoalText = input
+                            }
+                        },
+                        label = { Text("Savings Goal Target (Optional)") },
+                        placeholder = { Text("e.g., 1,000.00") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Done),
+                        visualTransformation = commaTransformation,
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true
+                    )
+
+                    Card(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(16.dp),
+                        colors = CardDefaults.cardColors(containerColor = Color(0xFF0D9488).copy(alpha = 0.08f)),
+                        border = BorderStroke(1.dp, Color(0xFF0D9488).copy(alpha = 0.3f))
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text("Projected Fund Balance", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, color = Color(0xFF0D9488))
+                                Text(
+                                    "$${"%,.2f".format(previewBalance)}",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Black,
+                                    color = if (previewBalance < 0) Color(0xFFDC2626) else Color(0xFF0D9488)
+                                )
+                            }
+                            Text(
+                                text = "Starting $${"%,.2f".format(parsedStarting)} + Planned $${"%,.2f".format(plannedThisMonth)} − Spent $${"%,.2f".format(spentThisMonth)}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            if (parsedGoal != null) {
+                                val pct = (previewBalance / parsedGoal).toFloat().coerceIn(0f, 1f)
+                                LinearProgressIndicator(
+                                    progress = { pct },
+                                    modifier = Modifier.fillMaxWidth().height(8.dp),
+                                    color = Color(0xFF0D9488),
+                                    trackColor = Color(0xFF0D9488).copy(alpha = 0.16f),
+                                    strokeCap = StrokeCap.Round,
+                                    drawStopIndicator = {},
+                                    gapSize = 0.dp
+                                )
+                                Text(
+                                    text = "${(pct * 100).toInt()}% of $${"%,.2f".format(parsedGoal)} goal",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color(0xFF0D9488)
+                                )
+                            }
+                        }
+                    }
+                }
+
+                Button(
+                    onClick = {
+                        if (isRollover) {
+                            onSave(true, parsedStarting, parsedGoal)
+                        } else {
+                            onSave(false, 0.0, null)
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth().height(52.dp),
+                    shape = RoundedCornerShape(14.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0D9488))
+                ) {
+                    Text("Save Fund Settings", fontWeight = FontWeight.Bold, color = Color.White)
+                }
+
+                Spacer(modifier = Modifier.height(16.dp))
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun SelectFavoritesSheet(
+    categoriesWithItems: List<com.henry.budgetmvp.data.CategoryWithItems>,
+    onDismiss: () -> Unit,
+    onToggleFavorite: (EnvelopeItem, Boolean) -> Unit
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        dragHandle = null,
+        containerColor = MaterialTheme.colorScheme.background,
+        contentWindowInsets = { WindowInsets(0) }
+    ) {
+        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .fillMaxHeight(0.8f)
+                    .padding(horizontal = 20.dp, vertical = 16.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .width(40.dp)
+                        .height(4.dp)
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.3f))
+                        .align(Alignment.CenterHorizontally)
+                )
+
+                Spacer(modifier = Modifier.height(12.dp))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Lucide.Star, contentDescription = null, tint = Color(0xFFF59E0B), modifier = Modifier.size(22.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Column {
+                            Text("Pinned Favorites", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                            Text("Pin everyday envelopes to the top of Budget", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                    IconButton(onClick = onDismiss) {
+                        Icon(Lucide.X, contentDescription = "Close")
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(12.dp))
+
+                LazyColumn(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    contentPadding = PaddingValues(bottom = 24.dp)
+                ) {
+                    categoriesWithItems.forEach { catWithItems ->
+                        if (catWithItems.items.isNotEmpty()) {
+                            item(key = "header_${catWithItems.category.id}") {
+                                Text(
+                                    text = catWithItems.category.name.uppercase(),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.75f),
+                                    modifier = Modifier.padding(top = 6.dp)
+                                )
+                            }
+                            items(catWithItems.items, key = { it.id }) { item ->
+                                Card(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable { onToggleFavorite(item, !item.favorite) },
+                                    shape = RoundedCornerShape(14.dp),
+                                    colors = CardDefaults.cardColors(
+                                        containerColor = if (item.favorite) Color(0xFFF59E0B).copy(alpha = 0.08f) else MaterialTheme.colorScheme.surface
+                                    ),
+                                    border = BorderStroke(
+                                        1.dp,
+                                        if (item.favorite) Color(0xFFF59E0B).copy(alpha = 0.4f) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
+                                    )
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(item.name, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.bodyMedium)
+                                            Text(
+                                                text = "Planned: $${"%,.2f".format(item.targetAmount)}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                        IconButton(onClick = { onToggleFavorite(item, !item.favorite) }) {
+                                            Icon(
+                                                imageVector = Lucide.Star,
+                                                contentDescription = if (item.favorite) "Unpin Favorite" else "Pin Favorite",
+                                                tint = if (item.favorite) Color(0xFFF59E0B) else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f),
+                                                modifier = Modifier.size(22.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Button(
+                    onClick = onDismiss,
+                    modifier = Modifier.fillMaxWidth().height(48.dp),
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF059669))
+                ) {
+                    Text("Done", fontWeight = FontWeight.Bold, color = Color.White)
+                }
+                Spacer(modifier = Modifier.height(12.dp))
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
 fun ItemDetailSheet(
     item: EnvelopeItem,
     transactions: List<BudgetTransaction>,
@@ -591,6 +919,9 @@ fun ItemDetailSheet(
     onUpdateTargetAmount: (Double) -> Unit = {},
     onUpdateDueDay: (Int?) -> Unit = {},
     onUpdateName: (String) -> Unit = {},
+    onUpdateNote: (String) -> Unit = {},
+    onUpdateFund: (Boolean, Double, Double?) -> Unit = { _, _, _ -> },
+    onToggleFavorite: (Boolean) -> Unit = {},
     onDeleteItem: () -> Unit = {},
     onEditTransaction: (BudgetTransaction) -> Unit,
     onAddTransaction: () -> Unit = {}
@@ -616,6 +947,7 @@ fun ItemDetailSheet(
     var editMode by remember { mutableStateOf(false) }
     var showDeleteConfirmation by remember { mutableStateOf(false) }
     var showDueDateSheet by remember { mutableStateOf(false) }
+    var showFundSheet by remember { mutableStateOf(false) }
 
     val focusRequester = remember { FocusRequester() }
     var textFieldValue by remember(targetAmountState) {
@@ -627,10 +959,13 @@ fun ItemDetailSheet(
         )
     }
 
-    val remaining = targetAmountState - spentAmount
+    val totalAvailable = if (item.rollover) item.startingBalance + targetAmountState else targetAmountState
+    val remaining = totalAvailable - spentAmount
     val isOverspent = remaining < -0.001
 
-    var isFavorite by remember { mutableStateOf(false) }
+    var isFavorite by remember(item.favorite) { mutableStateOf(item.favorite) }
+    var noteState by remember(item.note) { mutableStateOf(item.note) }
+    var isEditingNote by remember { mutableStateOf(false) }
 
     val dueDayText = remember(item.dueDay) {
         item.dueDay?.let { day ->
@@ -725,9 +1060,9 @@ fun ItemDetailSheet(
                                 contentAlignment = Alignment.Center
                             ) {
                                 Icon(
-                                    imageVector = Lucide.DollarSign,
+                                    imageVector = if (item.rollover) Lucide.PiggyBank else Lucide.DollarSign,
                                     contentDescription = null,
-                                    tint = if (isOverspent) Color(0xFFDC2626) else Color(0xFF059669),
+                                    tint = if (isOverspent) Color(0xFFDC2626) else if (item.rollover) Color(0xFF0D9488) else Color(0xFF059669),
                                     modifier = Modifier.size(28.dp)
                                 )
                             }
@@ -799,7 +1134,7 @@ fun ItemDetailSheet(
 
                                 Column(horizontalAlignment = Alignment.End) {
                                     Text(
-                                        text = "Remaining",
+                                        text = if (item.rollover) "Fund Balance" else "Remaining",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
@@ -807,8 +1142,100 @@ fun ItemDetailSheet(
                                         text = "$${"%,.2f".format(remaining)}",
                                         style = MaterialTheme.typography.headlineSmall,
                                         fontWeight = FontWeight.Black,
-                                        color = if (isOverspent) Color(0xFFDC2626) else Color(0xFF059669)
+                                        color = if (isOverspent) Color(0xFFDC2626) else if (item.rollover) Color(0xFF0D9488) else Color(0xFF059669)
                                     )
+                                }
+                            }
+                        }
+                    }
+
+                    // 2b. Savings Fund Progress Card (when Rollover Fund is enabled)
+                    if (item.rollover) {
+                        item {
+                            val goalTarget = item.savingsGoal
+                            val goalRatio = if (goalTarget != null && goalTarget > 0) (remaining / goalTarget).toFloat().coerceIn(0f, 1f) else null
+                            Card(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = 16.dp, end = 16.dp, bottom = 14.dp)
+                                    .clickable { showFundSheet = true },
+                                shape = RoundedCornerShape(20.dp),
+                                colors = CardDefaults.cardColors(containerColor = Color(0xFF0D9488).copy(alpha = 0.08f)),
+                                border = BorderStroke(1.dp, Color(0xFF0D9488).copy(alpha = 0.35f))
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(16.dp),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Icon(Lucide.PiggyBank, contentDescription = null, tint = Color(0xFF0D9488), modifier = Modifier.size(18.dp))
+                                            Spacer(modifier = Modifier.width(8.dp))
+                                            Text(
+                                                text = "ROLLOVER SINKING FUND",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontWeight = FontWeight.ExtraBold,
+                                                color = Color(0xFF0D9488)
+                                            )
+                                        }
+                                        Text(
+                                            text = "Edit",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = Color(0xFF0D9488)
+                                        )
+                                    }
+
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Column {
+                                            Text("Starting", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                            Text("$${"%,.2f".format(item.startingBalance)}", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.bodyMedium)
+                                        }
+                                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                            Text("+ Planned", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                            Text("$${"%,.2f".format(targetAmountState)}", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.bodyMedium, color = Color(0xFF059669))
+                                        }
+                                        Column(horizontalAlignment = Alignment.End) {
+                                            Text("− Spent", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                            Text("$${"%,.2f".format(spentAmount)}", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.bodyMedium)
+                                        }
+                                    }
+
+                                    if (goalTarget != null && goalTarget > 0 && goalRatio != null) {
+                                        LinearProgressIndicator(
+                                            progress = { goalRatio },
+                                            modifier = Modifier.fillMaxWidth().height(8.dp),
+                                            color = Color(0xFF0D9488),
+                                            trackColor = Color(0xFF0D9488).copy(alpha = 0.16f),
+                                            strokeCap = StrokeCap.Round,
+                                            drawStopIndicator = {},
+                                            gapSize = 0.dp
+                                        )
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween
+                                        ) {
+                                            Text(
+                                                text = "${(goalRatio * 100).toInt()}% of savings goal",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.Bold,
+                                                color = Color(0xFF0D9488)
+                                            )
+                                            Text(
+                                                text = "Goal: $${"%,.2f".format(goalTarget)}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.Bold,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -899,26 +1326,7 @@ fun ItemDetailSheet(
 
                                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f))
 
-                                // Row 2: Schedule
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clickable { onEditItem() }
-                                        .padding(horizontal = 16.dp, vertical = 14.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween
-                                ) {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Icon(Lucide.Repeat, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(22.dp))
-                                        Spacer(modifier = Modifier.width(16.dp))
-                                        Text("Schedule", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.bodyLarge)
-                                    }
-                                    Icon(Lucide.ChevronRight, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                                }
-
-                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f))
-
-                                // Row 3: Due Date
+                                // Row 2: Due Date
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -940,19 +1348,36 @@ fun ItemDetailSheet(
 
                                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f))
 
-                                // Row 4: Fund
+                                // Row 4: Fund / Rollover
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .clickable { }
+                                        .clickable { showFundSheet = true }
                                         .padding(horizontal = 16.dp, vertical = 14.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.SpaceBetween
                                 ) {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Icon(Lucide.PiggyBank, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(22.dp))
+                                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                                        Icon(
+                                            Lucide.PiggyBank,
+                                            contentDescription = null,
+                                            tint = if (item.rollover) Color(0xFF0D9488) else MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(22.dp)
+                                        )
                                         Spacer(modifier = Modifier.width(16.dp))
-                                        Text("Fund", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.bodyLarge)
+                                        Column {
+                                            Text("Rollover Fund", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.bodyLarge)
+                                            Text(
+                                                text = if (item.rollover) {
+                                                    val goalSuffix = item.savingsGoal?.takeIf { it > 0 }?.let { " • Goal $${"%,.0f".format(it)}" } ?: ""
+                                                    "Active • Balance $${"%,.2f".format(remaining)}$goalSuffix"
+                                                } else {
+                                                    "Carry unspent balance into next month"
+                                                },
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = if (item.rollover) Color(0xFF0D9488) else MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
                                     }
                                     Icon(Lucide.ChevronRight, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
@@ -967,32 +1392,114 @@ fun ItemDetailSheet(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.SpaceBetween
                                 ) {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Icon(Lucide.Star, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(22.dp))
+                                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                                        Icon(
+                                            Lucide.Star,
+                                            contentDescription = null,
+                                            tint = if (isFavorite) Color(0xFFF59E0B) else MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(22.dp)
+                                        )
                                         Spacer(modifier = Modifier.width(16.dp))
-                                        Text("Favorite", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.bodyLarge)
+                                        Column {
+                                            Text("Favorite", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.bodyLarge)
+                                            Text(
+                                                text = if (isFavorite) "Pinned to top of Budget" else "Pin for quick daily access",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
                                     }
-                                    Switch(checked = isFavorite, onCheckedChange = { isFavorite = it })
+                                    Switch(
+                                        checked = isFavorite,
+                                        onCheckedChange = { checked ->
+                                            isFavorite = checked
+                                            onToggleFavorite(checked)
+                                        }
+                                    )
                                 }
                             }
                         }
                     }
 
-                    // 4. Note Card
+                    // 4. Inline Editable Note Card
                     item {
                         Spacer(modifier = Modifier.height(16.dp))
                         Card(
-                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).clickable { onEditItem() },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp)
+                                .clickable { if (!isEditingNote) isEditingNote = true },
                             shape = RoundedCornerShape(16.dp),
                             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
                         ) {
-                            Text(
-                                text = "Add a Note...",
-                                modifier = Modifier.padding(16.dp),
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
-                            )
+                            if (isEditingNote) {
+                                Column(
+                                    modifier = Modifier.padding(14.dp),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    OutlinedTextField(
+                                        value = noteState,
+                                        onValueChange = { noteState = it },
+                                        label = { Text("Envelope Note") },
+                                        placeholder = { Text("Account #, reminder, or details...") },
+                                        modifier = Modifier.fillMaxWidth(),
+                                        minLines = 2,
+                                        maxLines = 4
+                                    )
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.End,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        TextButton(onClick = {
+                                            noteState = item.note
+                                            isEditingNote = false
+                                        }) {
+                                            Text("Cancel")
+                                        }
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Button(
+                                            onClick = {
+                                                onUpdateNote(noteState.trim())
+                                                isEditingNote = false
+                                            },
+                                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF059669))
+                                        ) {
+                                            Text("Save Note", color = Color.White, fontWeight = FontWeight.Bold)
+                                        }
+                                    }
+                                }
+                            } else {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(16.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "NOTE",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
+                                        )
+                                        Spacer(modifier = Modifier.height(4.dp))
+                                        Text(
+                                            text = if (noteState.isNotBlank()) noteState else "Tap to add a note...",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = if (noteState.isNotBlank()) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
+                                        )
+                                    }
+                                    Icon(
+                                        imageVector = Lucide.Pencil,
+                                        contentDescription = "Edit Note",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                            }
                         }
                     }
 
@@ -1160,7 +1667,7 @@ fun ItemDetailSheet(
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
                             .fillMaxWidth(),
-                        color = Color.White,
+                        color = MaterialTheme.colorScheme.surface,
                         shadowElevation = 8.dp,
                         tonalElevation = 2.dp
                     ) {
@@ -1212,6 +1719,22 @@ fun ItemDetailSheet(
                         },
                         onDeleteDueDate = {
                             onUpdateDueDay(null)
+                        }
+                    )
+                }
+
+                if (showFundSheet) {
+                    FundSettingsSheet(
+                        itemName = item.name,
+                        initialRollover = item.rollover,
+                        initialStartingBalance = item.startingBalance,
+                        initialSavingsGoal = item.savingsGoal,
+                        plannedThisMonth = targetAmountState,
+                        spentThisMonth = spentAmount,
+                        onDismiss = { showFundSheet = false },
+                        onSave = { isRollover, startingBal, goal ->
+                            onUpdateFund(isRollover, startingBal, goal)
+                            showFundSheet = false
                         }
                     )
                 }

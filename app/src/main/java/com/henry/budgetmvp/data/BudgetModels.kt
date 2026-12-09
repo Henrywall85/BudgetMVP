@@ -50,8 +50,33 @@ data class EnvelopeItem(
     val name: String = "",
     val targetAmount: Double = 0.0,
     val allocatedAmount: Double = 0.0,
-    val dueDay: Int? = null // Day of month (1-31)
+    val dueDay: Int? = null, // Day of month (1-31)
+    val rollover: Boolean = false, // Sinking Fund / Rollover envelope
+    val startingBalance: Double = 0.0, // Carried-over fund balance at start of month
+    val savingsGoal: Double? = null, // Optional cumulative target for sinking funds
+    val favorite: Boolean = false, // Pinned to top Favorites section on Budget screen
+    val note: String = "" // Optional user note on this envelope
 )
+
+object ReconcileStatus {
+    const val UNCLEARED = "UNCLEARED"
+    const val CLEARED = "CLEARED"
+    const val RECONCILED = "RECONCILED"
+}
+
+object TransactionSource {
+    const val MANUAL = "MANUAL"
+    const val CSV_IMPORT = "CSV_IMPORT"
+    const val PDF_IMPORT = "PDF_IMPORT"
+    const val NOTIFICATION = "NOTIFICATION"
+    const val ADJUSTMENT = "ADJUSTMENT"
+}
+
+object CaptureStatus {
+    const val PENDING = "PENDING"
+    const val APPROVED = "APPROVED"
+    const val DISMISSED = "DISMISSED"
+}
 
 @Entity(
     tableName = "transaction_table",
@@ -74,7 +99,9 @@ data class BudgetTransaction(
     val merchant: String = "",
     val note: String = "",
     val itemId: String? = null, // For Expenses
-    val incomeStreamId: String? = null // For Income
+    val incomeStreamId: String? = null, // For Income
+    val reconcileStatus: String = ReconcileStatus.UNCLEARED,
+    val source: String = TransactionSource.MANUAL
 )
 
 @Entity(tableName = "user_profile_table")
@@ -82,7 +109,26 @@ data class UserProfile(
     @PrimaryKey val userId: String = "",
     val email: String = "",
     val householdId: String = "",
-    val userName: String = ""
+    val userName: String = "",
+    val checkingBuffer: Double = 0.0, // Minimum cushion for Paycheck Planner warnings
+    val reconciledBalance: Double = 0.0, // Last confirmed real bank checking balance
+    val reconciledAt: String = "" // ISO date ("yyyy-MM-dd") of last reconciliation
+)
+
+@Entity(tableName = "captured_notification_table")
+data class CapturedNotification(
+    @PrimaryKey val id: String = UUID.randomUUID().toString(),
+    val packageName: String = "",
+    val appLabel: String = "",
+    val title: String = "",
+    val text: String = "",
+    val parsedAmount: Double = 0.0,
+    val parsedMerchant: String = "",
+    val parsedType: String = "EXPENSE", // "EXPENSE" or "INCOME"
+    val capturedDate: String = "", // "yyyy-MM-dd"
+    val capturedAtMillis: Long = System.currentTimeMillis(),
+    val status: String = CaptureStatus.PENDING,
+    val dedupeKey: String = ""
 )
 
 data class HouseholdInvite(

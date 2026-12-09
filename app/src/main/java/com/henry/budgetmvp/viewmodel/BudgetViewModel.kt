@@ -5,8 +5,13 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.henry.budgetmvp.data.*
 import com.henry.budgetmvp.repository.BudgetRepository
+import com.henry.budgetmvp.util.BankReconciler
 import com.henry.budgetmvp.util.ConnectivityObserver
+import com.henry.budgetmvp.util.MerchantCategorizer
+import com.henry.budgetmvp.util.ParsedCsvTransaction
 import dagger.hilt.android.lifecycle.HiltViewModel
+import java.util.UUID
+import kotlin.math.abs
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.flow.*
@@ -360,6 +365,10 @@ class BudgetViewModel @Inject constructor(
         if (hid == null) flowOf(false) else repository.hasAnyBudgetData(hid)
     }.stateIn(viewModelScope, SharingStarted.Eagerly, false)
 
+    val pendingCapturedNotifications: StateFlow<List<CapturedNotification>> =
+        repository.getPendingCapturedNotifications()
+            .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
     fun leaveHousehold() {
         val uid = _userId.value ?: return
         viewModelScope.launch {
@@ -497,6 +506,20 @@ class BudgetViewModel @Inject constructor(
         }
     }
 
+    fun updateCheckingBuffer(newBuffer: Double) {
+        val profile = _userProfile.value ?: return
+        val sanitized = newBuffer.coerceAtLeast(0.0)
+        val updated = profile.copy(checkingBuffer = sanitized)
+        _userProfile.value = updated
+        viewModelScope.launch {
+            try {
+                handleSyncResult(repository.upsertUserProfile(updated))
+            } catch (e: Exception) {
+                e.printStackTrace()
+            }
+        }
+    }
+
     fun deleteEnvelopeItem(item: EnvelopeItem) {
         viewModelScope.launch { 
             _isSyncing.value = true
@@ -534,6 +557,236 @@ class BudgetViewModel @Inject constructor(
                 e.printStackTrace()
             } finally {
                 _isSyncing.value = false
+            }
+        }
+    }
+
+    fun toggleTransactionCleared(transaction: BudgetTransaction) {
+        if (transaction.reconcileStatus == ReconcileStatus.RECONCILED) return
+        val nextStatus = if (transaction.reconcileStatus == ReconcileStatus.CLEARED) {
+            ReconcileStatus.UNCLEARED
+        } else {
+            ReconcileStatus.CLEARED
+        }
+        saveTransaction(transaction.copy(reconcileStatus = nextStatus))
+    }
+
+    fun setAllOpenTransactionsCleared(cleared: Boolean) {
+        val targetStatus = if (cleared) ReconcileStatus.CLEARED else ReconcileStatus.UNCLEARED
+        val toUpdate = transactions.value
+            .filter { it.reconcileStatus != ReconcileStatus.RECONCILED && it.reconcileStatus != targetStatus }
+            .map { it.copy(reconcileStatus = targetStatus) }
+        if (toUpdate.isEmpty()) return
+
+        viewModelScope.launch {
+            _isSyncing.value = true
+            try {
+                handleSyncResult(repository.saveTransactionsBatch(toUpdate))
+            } catch (e: Exception) {
+                e.printStackTrace()
+            } finally {
+                _isSyncing.value = false
+            }
+        }
+    }
+
+    /**
+     * Completes a checking account reconciliation:
+     * 1. Locks all currently CLEARED transactions as RECONCILED.
+     * 2. Optionally creates a RECONCILED Balance Adjustment transaction if actualBankBalance != clearedBalance.
+     * 3. Updates UserProfile.reconciledBalance and reconciledAt.
+     */
+    fun reconcileAccount(
+        actualBankBalance: Double,
+        createAdjustment: Boolean
+    ) {
+        val profile = _userProfile.value ?: return
+        val hid = _householdId.value ?: _userId.value ?: return
+        val uid = _userId.value ?: ""
+        val allTxs = transactions.value
+        val summary = BankReconciler.computeBalanceSummary(profile, allTxs)
+        val diff = BankReconciler.computeDifference(actualBankBalance, summary.clearedBalance)
+
+        val todayStr = LocalDate.now().format(DateTimeFormatter.ISO_LOCAL_DATE)
+
+        val toLock = allTxs
+            .filter { it.reconcileStatus == ReconcileStatus.CLEARED }
+            .map { it.copy(reconcileStatus = ReconcileStatus.RECONCILED) }
+            .toMutableList()
+
+        if (createAdjustment && !BankReconciler.isBalanced(diff)) {
+            toLock.add(
+                BudgetTransaction(
+                    id = UUID.randomUUID().toString(),
+                    userId = uid,
+                    householdId = hid,
+                    type = if (diff > 0) TransactionType.INCOME else TransactionType.EXPENSE,
+                    amount = abs(diff),
+                    date = todayStr,
+                    merchant = "Balance Adjustment",
+                    note = "Bank reconciliation adjustment",
+                    reconcileStatus = ReconcileStatus.RECONCILED,
+                    source = TransactionSource.ADJUSTMENT
+                )
+            )
+        }
+
+        val updatedProfile = profile.copy(
+            reconciledBalance = actualBankBalance,
+            reconciledAt = todayStr
+        )
+
+        viewModelScope.launch {
+            _isSyncing.value = true
+            try {
+                if (toLock.isNotEmpty()) {
+                    repository.saveTransactionsBatch(toLock)
+                }
+                _userProfile.value = updatedProfile
+                val result = repository.upsertUserProfile(updatedProfile)
+                val msg = if (createAdjustment && !BankReconciler.isBalanced(diff)) {
+                    "Account reconciled with $${"%,.2f".format(abs(diff))} adjustment"
+                } else {
+                    "Account reconciled at $${"%,.2f".format(actualBankBalance)}"
+                }
+                handleSyncResult(result, successMessage = msg)
+            } catch (e: Exception) {
+                e.printStackTrace()
+                _statusMessage.emit(StatusMessage("Reconciliation failed: ${e.localizedMessage}", MessageType.ERROR))
+            } finally {
+                _isSyncing.value = false
+            }
+        }
+    }
+
+    fun importCsvTransactions(
+        rows: List<ParsedCsvTransaction>,
+        autoCreateMissing: Boolean = true
+    ) {
+        if (rows.isEmpty()) return
+        val hid = _householdId.value ?: _userId.value ?: return
+        val uid = _userId.value ?: ""
+
+        viewModelScope.launch {
+            _isSyncing.value = true
+            try {
+                val outcome = repository.importStatementWithAutoCreate(
+                    householdId = hid,
+                    userId = uid,
+                    rows = rows,
+                    autoCreateMissing = autoCreateMissing
+                )
+                val createdParts = buildList {
+                    if (outcome.createdCategoriesCount > 0) add("${outcome.createdCategoriesCount} cat")
+                    if (outcome.createdItemsCount > 0) add("${outcome.createdItemsCount} items")
+                    if (outcome.createdIncomeCount > 0) add("${outcome.createdIncomeCount} income")
+                }
+                val suffix = if (createdParts.isNotEmpty()) " (auto-created ${createdParts.joinToString(", ")})" else ""
+                handleSyncResult(
+                    outcome.syncResult,
+                    successMessage = "Imported ${outcome.importedCount} transaction${if (outcome.importedCount == 1) "" else "s"}$suffix"
+                )
+            } catch (e: Exception) {
+                e.printStackTrace()
+                _statusMessage.emit(StatusMessage("Statement import failed: ${e.localizedMessage}", MessageType.ERROR))
+            } finally {
+                _isSyncing.value = false
+            }
+        }
+    }
+
+    fun approveCapturedNotification(
+        capture: CapturedNotification,
+        itemId: String? = null,
+        markCleared: Boolean = false
+    ) {
+        val hid = _householdId.value ?: _userId.value ?: return
+        val uid = _userId.value ?: ""
+        val txType = if (capture.parsedType == "INCOME") TransactionType.INCOME else TransactionType.EXPENSE
+        val merchantName = capture.parsedMerchant.ifBlank { capture.appLabel }
+        val resolvedItemId = if (txType == TransactionType.EXPENSE) {
+            itemId ?: MerchantCategorizer.suggestEnvelopeItemId(
+                merchant = merchantName,
+                historyMap = MerchantCategorizer.buildHistoryMap(transactions.value),
+                categoriesWithItems = categoriesWithItems.value
+            )
+        } else null
+        val resolvedStreamId = if (txType == TransactionType.INCOME) {
+            MerchantCategorizer.suggestIncomeStreamId(merchantName, incomeStreams.value)
+        } else null
+
+        val tx = BudgetTransaction(
+            id = UUID.randomUUID().toString(),
+            userId = uid,
+            householdId = hid,
+            type = txType,
+            amount = capture.parsedAmount,
+            date = capture.capturedDate.ifBlank { LocalDate.now().format(DateTimeFormatter.ISO_LOCAL_DATE) },
+            merchant = merchantName,
+            note = "Captured from ${capture.appLabel}",
+            itemId = resolvedItemId,
+            incomeStreamId = resolvedStreamId,
+            reconcileStatus = if (markCleared) ReconcileStatus.CLEARED else ReconcileStatus.UNCLEARED,
+            source = TransactionSource.NOTIFICATION
+        )
+
+        viewModelScope.launch {
+            _isSyncing.value = true
+            try {
+                repository.updateCapturedNotificationStatus(capture.id, CaptureStatus.APPROVED)
+                val result = repository.saveTransaction(tx)
+                handleSyncResult(result, successMessage = "Approved ${tx.merchant} ($${"%,.2f".format(tx.amount)})")
+            } catch (e: Exception) {
+                e.printStackTrace()
+            } finally {
+                _isSyncing.value = false
+            }
+        }
+    }
+
+    fun dismissCapturedNotification(captureId: String) {
+        viewModelScope.launch {
+            try {
+                repository.updateCapturedNotificationStatus(captureId, CaptureStatus.DISMISSED)
+            } catch (e: Exception) {
+                e.printStackTrace()
+            }
+        }
+    }
+
+    fun markCapturedNotificationApproved(captureId: String) {
+        viewModelScope.launch {
+            try {
+                repository.updateCapturedNotificationStatus(captureId, CaptureStatus.APPROVED)
+            } catch (e: Exception) {
+                e.printStackTrace()
+            }
+        }
+    }
+
+    fun injectSampleCapturedNotification() {
+        val todayStr = LocalDate.now().format(DateTimeFormatter.ISO_LOCAL_DATE)
+        val now = System.currentTimeMillis()
+        val sample = CapturedNotification(
+            id = UUID.randomUUID().toString(),
+            packageName = "com.td",
+            appLabel = "Bank Alert (Sample)",
+            title = "Purchase Alert",
+            text = "You spent $14.85 at Tim Hortons on card ending 4421.",
+            parsedAmount = 14.85,
+            parsedMerchant = "Tim Hortons",
+            parsedType = "EXPENSE",
+            capturedDate = todayStr,
+            capturedAtMillis = now,
+            status = CaptureStatus.PENDING,
+            dedupeKey = "sample|$now"
+        )
+        viewModelScope.launch {
+            try {
+                repository.upsertCapturedNotification(sample)
+                _statusMessage.emit(StatusMessage("Sample bank alert added to Capture Inbox", MessageType.INFO))
+            } catch (e: Exception) {
+                e.printStackTrace()
             }
         }
     }

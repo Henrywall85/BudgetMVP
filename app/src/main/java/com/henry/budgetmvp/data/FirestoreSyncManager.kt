@@ -164,6 +164,19 @@ class FirestoreSyncManager(private val db: FirebaseFirestore) {
         db.collection("transactions").document(transaction.id).set(transaction).await()
     }
 
+    suspend fun saveTransactionsBatch(transactions: List<BudgetTransaction>) {
+        if (transactions.isEmpty()) return
+        // Firestore WriteBatch supports up to 500 writes atomically per commit
+        transactions.chunked(450).forEach { chunk ->
+            val batch = db.batch()
+            chunk.forEach { tx ->
+                val ref = db.collection("transactions").document(tx.id)
+                batch.set(ref, tx)
+            }
+            batch.commit().await()
+        }
+    }
+
     suspend fun deleteTransaction(id: String) {
         db.collection("transactions").document(id).delete().await()
     }

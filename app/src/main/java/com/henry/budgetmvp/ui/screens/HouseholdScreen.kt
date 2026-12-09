@@ -14,8 +14,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.composables.icons.lucide.*
+import androidx.compose.foundation.shape.RoundedCornerShape
 import com.henry.budgetmvp.data.HouseholdInvite
 import com.henry.budgetmvp.data.UserProfile
+import com.henry.budgetmvp.ui.theme.BrandEmerald
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -23,6 +25,7 @@ fun HouseholdScreen(
     currentUserId: String,
     members: List<UserProfile>,
     pendingInvites: List<HouseholdInvite>,
+    onNavigateBack: () -> Unit = {},
     onInviteMember: (String) -> Unit,
     onAcceptInvite: (HouseholdInvite) -> Unit,
     onDeclineInvite: (HouseholdInvite) -> Unit,
@@ -34,22 +37,56 @@ fun HouseholdScreen(
     var showLeaveDialog by remember { mutableStateOf(false) }
     var showResetDialog by remember { mutableStateOf(false) }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 170.dp)
-            .verticalScroll(rememberScrollState()),
-        verticalArrangement = Arrangement.spacedBy(24.dp)
-    ) {
-        // 0. REFRESH ACTION
-        TextButton(
-            onClick = onRefresh,
-            modifier = Modifier.align(Alignment.End)
+    Column(modifier = Modifier.fillMaxSize()) {
+        // Consistent Emerald Top App Bar
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(BrandEmerald)
+                .statusBarsPadding()
+                .padding(start = 8.dp, end = 12.dp, top = 6.dp, bottom = 14.dp)
         ) {
-            Icon(Lucide.RefreshCw, contentDescription = null, modifier = Modifier.size(16.dp))
-            Spacer(modifier = Modifier.width(4.dp))
-            Text("Check for invites")
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(onClick = onNavigateBack) {
+                        Icon(
+                            imageVector = Lucide.ArrowLeft,
+                            contentDescription = "Back",
+                            tint = Color.White,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(
+                        text = "HOUSEHOLD & FAMILY",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Black,
+                        color = Color.White
+                    )
+                }
+
+                IconButton(onClick = onRefresh) {
+                    Icon(
+                        imageVector = Lucide.RefreshCw,
+                        contentDescription = "Check for invites",
+                        tint = Color.White,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+            }
         }
+
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 112.dp)
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(20.dp)
+        ) {
 
         // 1. INCOMING INVITES SECTION (Only shows if there are invites)
         if (pendingInvites.isNotEmpty()) {
@@ -255,6 +292,7 @@ fun HouseholdScreen(
                     }
                 }
             )
+        }
         }
     }
 }

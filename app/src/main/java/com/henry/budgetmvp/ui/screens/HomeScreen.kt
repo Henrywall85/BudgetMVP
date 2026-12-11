@@ -15,19 +15,33 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.composables.icons.lucide.*
 import com.henry.budgetmvp.data.BudgetTransaction
 import com.henry.budgetmvp.data.CategoryWithItems
+import com.henry.budgetmvp.data.TransactionSource
 import com.henry.budgetmvp.data.TransactionType
 import com.henry.budgetmvp.data.IncomeStream
+import com.henry.budgetmvp.ui.theme.CoralSoft
+import com.henry.budgetmvp.ui.theme.MintAccent
+import com.henry.budgetmvp.ui.theme.MintOnAccent
+import com.henry.budgetmvp.ui.theme.NavyCardBorder
+import com.henry.budgetmvp.ui.theme.NavyCardGlow
+import com.henry.budgetmvp.ui.theme.NavyCardSurface
+import com.henry.budgetmvp.ui.theme.NavyHeader
+import com.henry.budgetmvp.ui.theme.NavyTextMuted
+import com.henry.budgetmvp.ui.theme.NavyTrack
 import com.henry.budgetmvp.util.calculatePayDaysForMonth
 import java.time.LocalDate
 import java.time.YearMonth
@@ -62,16 +76,29 @@ fun HomeScreen(
     var showInsightsSheet by remember { mutableStateOf(false) }
     
     val currentHour = java.time.LocalTime.now(java.time.ZoneId.systemDefault()).hour
-    val greetingText = when (currentHour) {
-        in 5..11 -> "Good morning,"
-        in 12..16 -> "Good afternoon,"
-        else -> "Good evening,"
+    val greetingPeriod = when (currentHour) {
+        in 5..11 -> "Good Morning"
+        in 12..16 -> "Good Afternoon"
+        else -> "Good Evening"
+    }
+    val displayName = userName.trim().split(" ").firstOrNull().orEmpty().ifBlank { "Friend" }
+    val greetingBannerText = "$greetingPeriod, $displayName"
+    val userInitials = remember(userName) {
+        val parts = userName.trim().split(" ").filter { it.isNotEmpty() }
+        when {
+            parts.size >= 2 -> "${parts[0].first().uppercase()}${parts[1].first().uppercase()}"
+            parts.size == 1 -> parts[0].take(2).uppercase()
+            else -> "BQ"
+        }
     }
     val startOfWeek = today.with(TemporalAdjusters.previousOrSame(DayOfWeek.SUNDAY))
     
-    // Set of dates where at least one transaction was recorded
+    // Set of dates where at least one real transaction was recorded
     val transactionDates = remember(filteredTransactions) {
-        filteredTransactions.asSequence().map { it.date }.toSet()
+        filteredTransactions.asSequence()
+            .filter { !TransactionSource.isBalanceOnly(it) }
+            .map { it.date }
+            .toSet()
     }
 
     // 7-day week schedule (Sunday to Saturday, matching Calendar Grid)
@@ -135,8 +162,8 @@ fun HomeScreen(
     }
 
     val nextPayPeriodInfo = remember(incomeStreams, today) {
-        if (incomeStreams.isEmpty()) null else {
-            val primaryStream = incomeStreams.first()
+        val primaryStream = incomeStreams.firstOrNull { it.payScheduleType != "IRREGULAR" }
+        if (primaryStream == null) null else {
             val ym = YearMonth.from(today)
             val days = calculatePayDaysForMonth(primaryStream.payScheduleType, primaryStream.anchorDate, primaryStream.payDays, ym)
             if (days.isNotEmpty()) {
@@ -171,59 +198,73 @@ fun HomeScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(bottom = 112.dp)
+            .background(MaterialTheme.colorScheme.background)
     ) {
-        // 1. Top Green Greeting Banner
+        // 1. MIDNIGHT NAVY TOP HEADER BAR (Matches BudgetScreen)
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(Color(0xFF059669))
+                .background(NavyHeader)
                 .statusBarsPadding()
-                .padding(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 40.dp)
+                .padding(horizontal = 18.dp, vertical = 12.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically // Centers the icon with the 2-line title block
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = greetingText,
-                        style = MaterialTheme.typography.titleSmall,
-                        color = Color.White.copy(alpha = 0.85f)
-                    )
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                Surface(
+                    onClick = onOpenMenu,
+                    modifier = Modifier.size(40.dp),
+                    shape = CircleShape,
+                    color = Color.White
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
                         Text(
-                            text = userName.ifBlank { "Henrywall85" },
-                            style = MaterialTheme.typography.headlineMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = Color.White
+                            text = userInitials,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = NavyHeader
                         )
-                        if (com.henry.budgetmvp.BuildConfig.DEBUG) {
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Surface(
-                                color = Color.White.copy(alpha = 0.25f),
-                                shape = RoundedCornerShape(6.dp)
-                            ) {
-                                Text(
-                                    text = "DEV",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.Black,
-                                    color = Color.White,
-                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                )
-                            }
+                    }
+                }
+
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(horizontal = 12.dp),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = greetingBannerText,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color.White,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (com.henry.budgetmvp.BuildConfig.DEBUG) {
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Surface(
+                            color = MintAccent.copy(alpha = 0.2f),
+                            shape = RoundedCornerShape(6.dp),
+                            border = BorderStroke(1.dp, MintAccent.copy(alpha = 0.45f))
+                        ) {
+                            Text(
+                                text = "DEV",
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
+                                fontWeight = FontWeight.Black,
+                                color = MintAccent,
+                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                            )
                         }
                     }
                 }
 
-                // Circular Glassmorphic Hamburger Icon Button
                 IconButton(
                     onClick = onOpenMenu,
-                    modifier = Modifier
-                        .size(44.dp)
-                        .background(Color.White.copy(alpha = 0.2f), shape = CircleShape)
+                    modifier = Modifier.size(40.dp)
                 ) {
                     Icon(
                         imageVector = Lucide.Menu,
@@ -235,313 +276,485 @@ fun HomeScreen(
             }
         }
 
-        // 2. Overlapping "Grow Your Streak" Card
-        Card(
+        Column(
             modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp)
-                .offset(y = (-24).dp),
-            shape = RoundedCornerShape(20.dp),
-            elevation = CardDefaults.cardElevation(defaultElevation = 6.dp),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 16.dp)
+                .padding(bottom = 112.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            Column(modifier = Modifier.padding(16.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Lucide.Zap, contentDescription = null, tint = Color(0xFFEF6C00), modifier = Modifier.size(24.dp))
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text("Grow your streak", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
-                    }
-                    Text("$streakCount Days 🔥", fontWeight = FontWeight.ExtraBold, color = Color(0xFFEF6C00), style = MaterialTheme.typography.labelLarge)
-                }
-                Spacer(modifier = Modifier.height(4.dp))
-                Text(
-                    "Track your expenses daily to build your financial momentum.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Spacer(modifier = Modifier.height(14.dp))
-                // Lightning Bolt Day Row
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    weekDays.forEach { status ->
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            Box(
-                                modifier = Modifier
-                                    .size(38.dp)
-                                    .clip(CircleShape)
-                                    .background(
-                                        when {
-                                            status.isLogged -> Color(0xFF059669).copy(alpha = 0.1f)
-                                            status.isToday -> Color(0xFFEF6C00).copy(alpha = 0.05f)
-                                            else -> Color.Transparent
-                                        }
-                                    )
-                                    .then(
-                                        if (status.isToday && !status.isLogged) 
-                                            Modifier.border(1.5.dp, Color(0xFFEF6C00).copy(alpha = 0.4f), CircleShape)
-                                        else Modifier
-                                    ),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    imageVector = Lucide.Zap,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(20.dp),
-                                    tint = when {
-                                        status.isLogged -> Color(0xFF059669)
-                                        status.isToday -> Color(0xFFEF6C00).copy(alpha = 0.4f)
-                                        status.isFuture -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.1f)
-                                        else -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.2f)
-                                    }
-                                )
-                            }
-                            Spacer(modifier = Modifier.height(4.dp))
-                            Text(
-                                text = status.label,
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = if (status.isToday) FontWeight.Black else FontWeight.Bold,
-                                color = if (status.isToday) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
-                            )
-                        }
-                    }
-                }
-            }
-        }
-
-        if (nextPayPeriodInfo != null) {
-            val (sourceName, dateRangeText, daysUntil) = nextPayPeriodInfo
-            Card(
+            // 2. HERO MONTHLY SUMMARY CARD (Midnight Navy Radial Glow + Mint Progress)
+            val progress = if (totalPlanned > 0) (totalSpent / totalPlanned).toFloat().coerceIn(0f, 1f) else 0f
+            val isOverBudget = totalPlanned > 0 && totalSpent > totalPlanned
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp)
-                    .clickable { onNavigateToCalendar() },
-                shape = RoundedCornerShape(20.dp),
-                colors = CardDefaults.cardColors(containerColor = Color(0xFF059669).copy(alpha = 0.08f)),
-                border = BorderStroke(1.dp, Color(0xFF059669).copy(alpha = 0.3f))
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(
+                        brush = Brush.radialGradient(
+                            colors = listOf(NavyCardGlow, NavyCardSurface),
+                            center = Offset(420f, 140f),
+                            radius = 620f
+                        )
+                    )
+                    .border(1.dp, NavyCardBorder, RoundedCornerShape(20.dp))
+                    .clickable { showInsightsSheet = true }
+                    .padding(18.dp)
             ) {
-                Row(
-                    modifier = Modifier.padding(16.dp).fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                        Box(
-                            modifier = Modifier
-                                .size(44.dp)
-                                .clip(CircleShape)
-                                .background(Color(0xFF059669).copy(alpha = 0.15f)),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                Lucide.HandCoins,
-                                contentDescription = "Next Payday",
-                                tint = Color(0xFF059669),
-                                modifier = Modifier.size(22.dp)
-                            )
-                        }
-                        Spacer(modifier = Modifier.width(12.dp))
+                Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
                         Column {
                             Text(
-                                text = "NEXT PAY PERIOD",
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.ExtraBold,
-                                color = Color(0xFF059669)
+                                text = today.format(DateTimeFormatter.ofPattern("MMMM yyyy")).uppercase(),
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                fontWeight = FontWeight.Bold,
+                                color = NavyTextMuted,
+                                letterSpacing = 0.8.sp
                             )
                             Text(
-                                text = dateRangeText,
+                                text = "Monthly Summary",
                                 style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Black,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                            Text(
-                                text = "$sourceName • ${if (daysUntil == 0L) "Payday Today!" else "Payday in $daysUntil days"}",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White
                             )
                         }
+                        Surface(
+                            onClick = { showInsightsSheet = true },
+                            shape = RoundedCornerShape(50),
+                            color = MintAccent
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "Insights",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = MintOnAccent
+                                )
+                                Spacer(modifier = Modifier.width(3.dp))
+                                Icon(
+                                    imageVector = Lucide.ChevronRight,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(14.dp),
+                                    tint = MintOnAccent
+                                )
+                            }
+                        }
                     }
-                    Icon(
-                        Lucide.ChevronRight,
-                        contentDescription = "Calendar",
-                        tint = Color(0xFF059669),
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
-            }
 
-            Spacer(modifier = Modifier.height(16.dp))
-        }
-
-        // 3. Monthly Summary
-        Column(modifier = Modifier.padding(horizontal = 16.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "Monthly Summary",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold
-                )
-                
-                Row(
-                    modifier = Modifier.clickable { showInsightsSheet = true },
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "Insights",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Icon(
-                        imageVector = Lucide.ChevronRight,
-                        contentDescription = null,
-                        modifier = Modifier.size(16.dp),
-                        tint = MaterialTheme.colorScheme.primary
-                    )
-                }
-            }
-            
-            Card(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable { showInsightsSheet = true },
-                shape = RoundedCornerShape(16.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-            ) {
-                Column(modifier = Modifier.padding(16.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Column {
-                            Text("Total Spent", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            Text("$${"%,.2f".format(totalSpent)}", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Black)
+                            Text(
+                                text = "TOTAL SPENT",
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                color = NavyTextMuted,
+                                letterSpacing = 0.6.sp
+                            )
+                            Text(
+                                text = "$${"%,.2f".format(totalSpent)}",
+                                style = MaterialTheme.typography.headlineSmall,
+                                fontWeight = FontWeight.Black,
+                                color = Color.White
+                            )
                         }
                         Column(horizontalAlignment = Alignment.End) {
-                            Text("Planned", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            Text("$${"%,.2f".format(totalPlanned)}", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Black)
+                            Text(
+                                text = "PLANNED",
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                color = NavyTextMuted,
+                                letterSpacing = 0.6.sp
+                            )
+                            Text(
+                                text = "$${"%,.2f".format(totalPlanned)}",
+                                style = MaterialTheme.typography.headlineSmall,
+                                fontWeight = FontWeight.Black,
+                                color = Color.White
+                            )
                         }
                     }
-                    
-                    Spacer(modifier = Modifier.height(16.dp))
-                    
-                    val progress = if (totalPlanned > 0) (totalSpent / totalPlanned).toFloat().coerceIn(0f, 1f) else 0f
-                    LinearProgressIndicator(
-                        progress = { progress },
-                        modifier = Modifier.fillMaxWidth().height(8.dp),
-                        color = if (progress > 1f) MaterialTheme.colorScheme.error else Color(0xFF059669),
-                        trackColor = MaterialTheme.colorScheme.surfaceVariant,
-                        strokeCap = StrokeCap.Round,
-                        drawStopIndicator = {},
-                        gapSize = 0.dp
-                    )
-                    
-                    Spacer(modifier = Modifier.height(8.dp))
-                    
-                    Text(
-                        text = "${(progress * 100).toInt()}% of budget used",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        LinearProgressIndicator(
+                            progress = { progress },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(7.dp)
+                                .clip(CircleShape),
+                            color = if (isOverBudget) CoralSoft else MintAccent,
+                            trackColor = NavyTrack,
+                            strokeCap = StrokeCap.Round,
+                            drawStopIndicator = {},
+                            gapSize = 0.dp
+                        )
+                        Text(
+                            text = "${(progress * 100).toInt()}% of budget used",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (isOverBudget) CoralSoft else MintAccent
+                        )
+                    }
                 }
             }
 
-            Spacer(modifier = Modifier.height(24.dp))
-
-            // 4. Quick Actions / Info
+            // 3. QUICK ACTIONS ROW (Ready to Assign | Upcoming Bills)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Card(
-                    modifier = Modifier.weight(1f).clickable { onNavigateToBudget() },
-                    shape = RoundedCornerShape(16.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f))
+                Surface(
+                    onClick = onNavigateToBudget,
+                    modifier = Modifier.weight(1f),
+                    shape = RoundedCornerShape(18.dp),
+                    color = NavyCardSurface,
+                    border = BorderStroke(1.dp, NavyCardBorder)
                 ) {
                     Column(modifier = Modifier.padding(16.dp)) {
-                        Icon(Lucide.LayoutDashboard, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                        Spacer(modifier = Modifier.height(8.dp))
-                        Text("Ready to Assign", style = MaterialTheme.typography.labelSmall)
-                        Text("$${"%,.2f".format(unassignedFunds)}", fontWeight = FontWeight.Bold)
+                        Box(
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clip(CircleShape)
+                                .background(MintAccent.copy(alpha = 0.16f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                Lucide.LayoutDashboard,
+                                contentDescription = null,
+                                tint = MintAccent,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Text(
+                            text = "READY TO ASSIGN",
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                            color = NavyTextMuted,
+                            letterSpacing = 0.5.sp
+                        )
+                        Text(
+                            text = "$${"%,.2f".format(unassignedFunds)}",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Black,
+                            color = if (unassignedFunds < -0.005) CoralSoft else Color.White
+                        )
                     }
                 }
-                
-                Card(
-                    modifier = Modifier.weight(1f).clickable { onNavigateToCalendar() },
-                    shape = RoundedCornerShape(16.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.5f))
+
+                Surface(
+                    onClick = onNavigateToCalendar,
+                    modifier = Modifier.weight(1f),
+                    shape = RoundedCornerShape(18.dp),
+                    color = NavyCardSurface,
+                    border = BorderStroke(1.dp, NavyCardBorder)
                 ) {
                     Column(modifier = Modifier.padding(16.dp)) {
-                        Icon(Lucide.CalendarClock, contentDescription = null, tint = MaterialTheme.colorScheme.secondary)
-                        Spacer(modifier = Modifier.height(8.dp))
-                        Text("Upcoming Bills", style = MaterialTheme.typography.labelSmall)
-                        Text("${upcomingBills.size} items", fontWeight = FontWeight.Bold)
+                        Box(
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clip(CircleShape)
+                                .background(Color(0xFF38BDF8).copy(alpha = 0.16f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                Lucide.CalendarClock,
+                                contentDescription = null,
+                                tint = Color(0xFF38BDF8),
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Text(
+                            text = "UPCOMING BILLS",
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                            color = NavyTextMuted,
+                            letterSpacing = 0.5.sp
+                        )
+                        Text(
+                            text = "${upcomingBills.size} due soon",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Black,
+                            color = Color.White
+                        )
                     }
                 }
             }
 
-            Spacer(modifier = Modifier.height(24.dp))
-
-            // 5. Upcoming Bills List
-            if (upcomingBills.isNotEmpty()) {
-                Text(
-                    text = "Next Bills Due",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier.padding(bottom = 12.dp)
-                )
-                
-                upcomingBills.forEach { item ->
-                    val spent = filteredTransactions.filter { it.itemId == item.id }.sumOf { it.amount }
-                    val remaining = item.targetAmount - spent
-                    
-                    ListItem(
-                        headlineContent = { Text(item.name, fontWeight = FontWeight.Bold) },
-                        supportingContent = { Text("Due Day ${item.dueDay}") },
-                        trailingContent = {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Column(horizontalAlignment = Alignment.End) {
-                                    Text("$${"%,.2f".format(remaining)}", fontWeight = FontWeight.Bold)
-                                    Text("Remaining", style = MaterialTheme.typography.labelSmall)
-                                }
-                                Spacer(modifier = Modifier.width(8.dp))
-                                IconButton(
-                                    onClick = { onMarkPaid(item, remaining) },
-                                    modifier = Modifier
-                                        .size(36.dp)
-                                        .background(Color(0xFF059669).copy(alpha = 0.12f), CircleShape)
-                                ) {
-                                    Icon(
-                                        imageVector = Lucide.Check,
-                                        contentDescription = "Mark as Paid",
-                                        tint = Color(0xFF059669),
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                }
-                            }
-                        },
-                        leadingContent = {
+            // 4. NEXT PAY PERIOD CARD
+            if (nextPayPeriodInfo != null) {
+                val (sourceName, dateRangeText, daysUntil) = nextPayPeriodInfo
+                Surface(
+                    onClick = onNavigateToCalendar,
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(18.dp),
+                    color = NavyCardSurface,
+                    border = BorderStroke(1.dp, NavyCardBorder)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .padding(16.dp)
+                            .fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
                             Box(
                                 modifier = Modifier
-                                    .size(40.dp)
+                                    .size(44.dp)
                                     .clip(CircleShape)
-                                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.1f)),
+                                    .background(MintAccent.copy(alpha = 0.16f)),
                                 contentAlignment = Alignment.Center
                             ) {
-                                Icon(Lucide.CreditCard, contentDescription = null, modifier = Modifier.size(20.dp), tint = MaterialTheme.colorScheme.primary)
+                                Icon(
+                                    Lucide.HandCoins,
+                                    contentDescription = "Next Payday",
+                                    tint = MintAccent,
+                                    modifier = Modifier.size(22.dp)
+                                )
                             }
-                        },
-                        modifier = Modifier.clickable { onNavigateToCalendar() }
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Column {
+                                Text(
+                                    text = "NEXT PAY PERIOD",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = MintAccent,
+                                    letterSpacing = 0.7.sp
+                                )
+                                Text(
+                                    text = dateRangeText,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Black,
+                                    color = Color.White
+                                )
+                                Text(
+                                    text = "$sourceName • ${if (daysUntil == 0L) "Payday Today!" else "Payday in $daysUntil days"}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = NavyTextMuted
+                                )
+                            }
+                        }
+                        Icon(
+                            Lucide.ChevronRight,
+                            contentDescription = "Calendar",
+                            tint = MintAccent,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
+            }
+
+            // 5. "GROW YOUR STREAK" CARD
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(18.dp),
+                color = NavyCardSurface,
+                border = BorderStroke(1.dp, NavyCardBorder)
+            ) {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Lucide.Zap, contentDescription = null, tint = Color(0xFFF59E0B), modifier = Modifier.size(22.dp))
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = "Grow your streak",
+                                fontWeight = FontWeight.Bold,
+                                style = MaterialTheme.typography.titleMedium,
+                                color = Color.White
+                            )
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(50),
+                            color = Color(0xFFF59E0B).copy(alpha = 0.16f)
+                        ) {
+                            Text(
+                                text = "$streakCount Days 🔥",
+                                fontWeight = FontWeight.ExtraBold,
+                                color = Color(0xFFFBBF24),
+                                style = MaterialTheme.typography.labelMedium,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        "Track your expenses daily to build your financial momentum.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = NavyTextMuted
                     )
+                    Spacer(modifier = Modifier.height(14.dp))
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        weekDays.forEach { status ->
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(38.dp)
+                                        .clip(CircleShape)
+                                        .background(
+                                            when {
+                                                status.isLogged -> MintAccent.copy(alpha = 0.2f)
+                                                status.isToday -> Color(0xFFF59E0B).copy(alpha = 0.14f)
+                                                else -> NavyTrack.copy(alpha = 0.55f)
+                                            }
+                                        )
+                                        .then(
+                                            if (status.isToday && !status.isLogged)
+                                                Modifier.border(1.5.dp, Color(0xFFF59E0B).copy(alpha = 0.7f), CircleShape)
+                                            else if (status.isLogged)
+                                                Modifier.border(1.dp, MintAccent.copy(alpha = 0.5f), CircleShape)
+                                            else Modifier
+                                        ),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Lucide.Zap,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp),
+                                        tint = when {
+                                            status.isLogged -> MintAccent
+                                            status.isToday -> Color(0xFFFBBF24)
+                                            status.isFuture -> NavyTextMuted.copy(alpha = 0.35f)
+                                            else -> NavyTextMuted.copy(alpha = 0.55f)
+                                        }
+                                    )
+                                }
+                                Spacer(modifier = Modifier.height(4.dp))
+                                Text(
+                                    text = status.label,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = if (status.isToday) FontWeight.Black else FontWeight.Bold,
+                                    color = if (status.isToday) MintAccent else NavyTextMuted
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 6. UPCOMING BILLS LIST
+            if (upcomingBills.isNotEmpty()) {
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(18.dp),
+                    color = NavyCardSurface,
+                    border = BorderStroke(1.dp, NavyCardBorder)
+                ) {
+                    Column(modifier = Modifier.padding(16.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Next Bills Due",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White
+                            )
+                            Text(
+                                text = "View All",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = MintAccent,
+                                modifier = Modifier.clickable { onNavigateToCalendar() }
+                            )
+                        }
+
+                        Spacer(modifier = Modifier.height(10.dp))
+
+                        upcomingBills.forEachIndexed { idx, item ->
+                            val spent = filteredTransactions.filter { it.itemId == item.id }.sumOf { it.amount }
+                            val remaining = (item.targetAmount - spent).coerceAtLeast(0.0)
+
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { onNavigateToCalendar() }
+                                    .padding(vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(38.dp)
+                                            .clip(CircleShape)
+                                            .background(NavyTrack),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            Lucide.CreditCard,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(18.dp),
+                                            tint = MintAccent
+                                        )
+                                    }
+                                    Spacer(modifier = Modifier.width(12.dp))
+                                    Column {
+                                        Text(
+                                            text = item.name,
+                                            fontWeight = FontWeight.Bold,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = Color.White
+                                        )
+                                        Text(
+                                            text = "Due Day ${item.dueDay}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = NavyTextMuted
+                                        )
+                                    }
+                                }
+
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Column(horizontalAlignment = Alignment.End) {
+                                        Text(
+                                            text = "$${"%,.2f".format(remaining)}",
+                                            fontWeight = FontWeight.Bold,
+                                            color = Color.White
+                                        )
+                                        Text(
+                                            text = "Remaining",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = NavyTextMuted
+                                        )
+                                    }
+                                    Spacer(modifier = Modifier.width(10.dp))
+                                    IconButton(
+                                        onClick = { onMarkPaid(item, remaining) },
+                                        modifier = Modifier
+                                            .size(34.dp)
+                                            .background(MintAccent.copy(alpha = 0.18f), CircleShape)
+                                    ) {
+                                        Icon(
+                                            imageVector = Lucide.Check,
+                                            contentDescription = "Mark as Paid",
+                                            tint = MintAccent,
+                                            modifier = Modifier.size(17.dp)
+                                        )
+                                    }
+                                }
+                            }
+
+                            if (idx < upcomingBills.lastIndex) {
+                                HorizontalDivider(color = NavyCardBorder)
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -551,10 +764,16 @@ fun HomeScreen(
         var insightsTab by remember { mutableStateOf(0) }
         
         val categorySpendings = remember(categoriesWithItems, filteredTransactions) {
-            val total = filteredTransactions.filter { it.type == TransactionType.EXPENSE }.sumOf { it.amount }
+            val total = filteredTransactions
+                .filter { it.type == TransactionType.EXPENSE && !TransactionSource.isBalanceOnly(it) }
+                .sumOf { it.amount }
             categoriesWithItems.map { cat ->
                 val spent = filteredTransactions.asSequence()
-                    .filter { it.type == TransactionType.EXPENSE && cat.items.any { item -> item.id == it.itemId } }
+                    .filter {
+                        it.type == TransactionType.EXPENSE &&
+                            !TransactionSource.isBalanceOnly(it) &&
+                            cat.items.any { item -> item.id == it.itemId }
+                    }
                     .sumOf { it.amount }
                 val pct = if (total > 0) (spent / total).toFloat() else 0f
                 Triple(cat.category.name, spent, pct)
@@ -592,28 +811,35 @@ fun HomeScreen(
 
                     Spacer(modifier = Modifier.height(24.dp))
 
-                    // --- TAB SWITCHER ---
-                    SingleChoiceSegmentedButtonRow(
-                        modifier = Modifier.fillMaxWidth()
+                    // --- TAB SWITCHER (Matches BudgetScreen Navy Pill Strip) ---
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f))
+                            .padding(3.dp),
+                        horizontalArrangement = Arrangement.spacedBy(3.dp)
                     ) {
-                        SegmentedButton(
-                            selected = insightsTab == 0,
-                            onClick = { insightsTab = 0 },
-                            shape = SegmentedButtonDefaults.itemShape(index = 0, count = 3),
-                            label = { Text("Categories", style = MaterialTheme.typography.labelSmall) }
-                        )
-                        SegmentedButton(
-                            selected = insightsTab == 1,
-                            onClick = { insightsTab = 1 },
-                            shape = SegmentedButtonDefaults.itemShape(index = 1, count = 3),
-                            label = { Text("Essentials", style = MaterialTheme.typography.labelSmall) }
-                        )
-                        SegmentedButton(
-                            selected = insightsTab == 2,
-                            onClick = { insightsTab = 2 },
-                            shape = SegmentedButtonDefaults.itemShape(index = 2, count = 3),
-                            label = { Text("Trends", style = MaterialTheme.typography.labelSmall) }
-                        )
+                        val tabs = listOf("Categories", "Essentials", "Trends")
+                        tabs.forEachIndexed { index, label ->
+                            val selected = insightsTab == index
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(9.dp))
+                                    .background(if (selected) NavyCardSurface else Color.Transparent)
+                                    .clickable { insightsTab = index }
+                                    .padding(vertical = 8.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = label,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                    color = if (selected) Color.White else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
                     }
 
                     Spacer(modifier = Modifier.height(32.dp))

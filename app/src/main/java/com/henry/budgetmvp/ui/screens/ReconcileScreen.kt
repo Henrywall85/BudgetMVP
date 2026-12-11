@@ -5,9 +5,6 @@ import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -38,6 +35,8 @@ import com.composables.icons.lucide.*
 import com.henry.budgetmvp.data.*
 import com.henry.budgetmvp.service.NotificationCapturePrefs
 import com.henry.budgetmvp.ui.components.EnvelopePickerSheet
+import com.henry.budgetmvp.ui.components.ReconcileTutorialPrefs
+import com.henry.budgetmvp.ui.components.ReconcileTutorialSheet
 import com.henry.budgetmvp.ui.theme.*
 import com.henry.budgetmvp.util.BankReconciler
 import com.henry.budgetmvp.util.CsvParseResult
@@ -45,6 +44,10 @@ import com.henry.budgetmvp.util.CsvStatementParser
 import com.henry.budgetmvp.util.MerchantCategorizer
 import com.henry.budgetmvp.util.ParsedCsvTransaction
 import com.henry.budgetmvp.util.PdfStatementParser
+import com.henry.budgetmvp.util.ReconcileMatchVerdict
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
@@ -58,9 +61,13 @@ fun ReconcileScreen(
     transactions: List<BudgetTransaction>,
     categoriesWithItems: List<CategoryWithItems>,
     incomeStreams: List<IncomeStream> = emptyList(),
+    payeeRules: List<PayeeRule> = emptyList(),
     pendingCaptures: List<CapturedNotification>,
     onToggleCleared: (BudgetTransaction) -> Unit,
     onSetAllCleared: (Boolean) -> Unit = {},
+    onApproveTransaction: (BudgetTransaction) -> Unit = {},
+    onApproveAllTransactions: () -> Unit = {},
+    onLearnPayeeRule: (rawMerchant: String, cleanName: String, itemId: String?, itemName: String, catName: String) -> Unit = { _, _, _, _, _ -> },
     onEditTransaction: (BudgetTransaction) -> Unit,
     onReconcile: (actualBankBalance: Double, createAdjustment: Boolean) -> Unit,
     onImportCsvRows: (List<ParsedCsvTransaction>, Boolean) -> Unit,
@@ -81,21 +88,27 @@ fun ReconcileScreen(
         BankReconciler.computeBalanceSummary(userProfile, transactions)
     }
 
-    // Strictly user-entered! Never auto-overwrite when transactions are imported or checked off.
-    var actualBalanceInput by remember { mutableStateOf("") }
-    var activeTab by remember { mutableIntStateOf(0) } // 0: Unreconciled, 1: Locked History
+    // Guided YNAB Reconcile Dialog State
+    var showReconcileDialog by remember { mutableStateOf(false) }
+    var reconcileStep by remember { mutableIntStateOf(0) } // 0: "Does it match $X?", 1: Enter Real Balance
+    var enteredBankBalance by remember { mutableStateOf("") }
+    var showSuccessCelebration by remember { mutableStateOf(false) }
+    var lastCelebratedBalance by remember { mutableDoubleStateOf(0.0) }
+
+    // If the user clicked "Return & Check Transactions" from a discrepancy, pin their target bank balance at the top!
+    var activeTargetBankBalance by remember { mutableStateOf<Double?>(null) }
+
+    // Hide Reconciled by default (YNAB style)
+    var showReconciledRows by remember { mutableStateOf(false) }
+
+    // Interactive Tutorial Sheet (auto-opens once on first visit, always reopenable via ? icon)
+    var showTutorialSheet by remember { mutableStateOf(!ReconcileTutorialPrefs.hasSeen(context)) }
+    var tipStripDismissed by remember { mutableStateOf(false) }
+
     var csvParseResult by remember { mutableStateOf<CsvParseResult?>(null) }
     var csvError by remember { mutableStateOf<String?>(null) }
     var isParsingStatement by remember { mutableStateOf(false) }
     var showCaptureInboxSheet by remember { mutableStateOf(false) }
-
-    val parsedActualBalance = remember(actualBalanceInput) {
-        actualBalanceInput.replace(",", "").replace("$", "").trim().toDoubleOrNull()
-    }
-    val difference = remember(parsedActualBalance, summary.clearedBalance) {
-        parsedActualBalance?.let { BankReconciler.computeDifference(it, summary.clearedBalance) }
-    }
-    val isBalanced = difference != null && BankReconciler.isBalanced(difference)
 
     val statementFileLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
@@ -111,7 +124,9 @@ fun ReconcileScreen(
                         existingTransactions = transactions,
                         envelopeItems = allItems,
                         categoriesWithItems = categoriesWithItems,
-                        incomeStreams = incomeStreams
+                        incomeStreams = incomeStreams,
+                        payeeRules = payeeRules,
+                        lastReconciledAt = summary.reconciledAt
                     )
                     if (result.rows.isEmpty()) {
                         csvError = "No transaction rows were found in that file. Try a monthly PDF e-statement or CSV export."
@@ -132,10 +147,9 @@ fun ReconcileScreen(
             .filter { it.reconcileStatus != ReconcileStatus.RECONCILED }
             .sortedByDescending { it.date }
     }
-    val reconciledItems = remember(transactions) {
-        transactions
-            .filter { it.reconcileStatus == ReconcileStatus.RECONCILED }
-            .sortedByDescending { it.date }
+    val visibleList = remember(transactions, showReconciledRows) {
+        val list = if (showReconciledRows) transactions else openItems
+        list.sortedByDescending { it.date }
     }
 
     Scaffold(
@@ -171,10 +185,10 @@ fun ReconcileScreen(
                                 color = Color.White
                             )
                             Text(
-                                text = if (summary.hasEverReconciled) {
+                                text = if (summary.reconciledAt.isNotBlank()) {
                                     "Last reconciled ${formatShortDate(summary.reconciledAt)}"
                                 } else {
-                                    "Match BudgetQuest to your real bank"
+                                    "Reconciled never"
                                 },
                                 style = MaterialTheme.typography.labelSmall,
                                 color = NavyTextMuted
@@ -182,133 +196,64 @@ fun ReconcileScreen(
                         }
                     }
 
-                    // Quick PDF / CSV Statement Import button in header
-                    Surface(
-                        onClick = {
-                            if (!isParsingStatement) {
-                                statementFileLauncher.launch(arrayOf("application/pdf", "text/*", "application/csv", "*/*"))
-                            }
-                        },
-                        shape = RoundedCornerShape(50),
-                        color = MintAccent
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                        // Help / Tutorial (?) Icon Button
+                        IconButton(
+                            onClick = { showTutorialSheet = true },
+                            modifier = Modifier.size(34.dp)
                         ) {
-                            if (isParsingStatement) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(13.dp),
-                                    strokeWidth = 2.dp,
-                                    color = MintOnAccent
-                                )
-                            } else {
-                                Icon(
-                                    imageVector = Lucide.Upload,
-                                    contentDescription = "Import Statement",
-                                    tint = MintOnAccent,
-                                    modifier = Modifier.size(14.dp)
-                                )
-                            }
-                            Spacer(modifier = Modifier.width(5.dp))
-                            Text(
-                                text = if (isParsingStatement) "Reading..." else "PDF/CSV",
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.ExtraBold,
-                                color = MintOnAccent
-                            )
-                        }
-                    }
-                }
-            }
-        },
-        bottomBar = {
-            if (parsedActualBalance != null) {
-                Surface(
-                    color = MaterialTheme.colorScheme.surface,
-                    shadowElevation = 8.dp,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .navigationBarsPadding()
-                            .padding(horizontal = 16.dp, vertical = 12.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        if (isBalanced) {
-                            Button(
-                                onClick = {
-                                    onReconcile(parsedActualBalance, false)
-                                    actualBalanceInput = ""
-                                },
-                                modifier = Modifier.fillMaxWidth().height(50.dp),
-                                shape = RoundedCornerShape(14.dp),
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = MintAccent,
-                                    contentColor = MintOnAccent
-                                )
-                            ) {
-                                Icon(Lucide.Lock, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text(
-                                    text = "Match & Lock at $${"%,.2f".format(parsedActualBalance)}",
-                                    fontWeight = FontWeight.ExtraBold
-                                )
-                            }
-                        } else if (!summary.hasEverReconciled) {
-                            Button(
-                                onClick = {
-                                    onReconcile(parsedActualBalance, false)
-                                    actualBalanceInput = ""
-                                },
-                                modifier = Modifier.fillMaxWidth().height(50.dp),
-                                shape = RoundedCornerShape(14.dp),
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = MintAccent,
-                                    contentColor = MintOnAccent
-                                )
-                            ) {
-                                Icon(Lucide.CheckCheck, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text(
-                                    text = "Set Bank Balance to $${"%,.2f".format(parsedActualBalance)}",
-                                    fontWeight = FontWeight.ExtraBold
-                                )
-                            }
-                        } else {
-                            val diffVal = difference ?: 0.0
-                            val sign = if (diffVal > 0) "+" else "-"
-                            Button(
-                                onClick = {
-                                    onReconcile(parsedActualBalance, true)
-                                    actualBalanceInput = ""
-                                },
-                                modifier = Modifier.fillMaxWidth().height(48.dp),
-                                shape = RoundedCornerShape(14.dp),
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = NavyCardSurface,
-                                    contentColor = Color.White
-                                )
-                            ) {
-                                Icon(Lucide.Scale, contentDescription = null, tint = MintAccent, modifier = Modifier.size(18.dp))
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text(
-                                    text = "Adjust by $sign$${"%,.2f".format(abs(diffVal))} & Lock",
-                                    fontWeight = FontWeight.Bold
-                                )
-                            }
-                            TextButton(
-                                onClick = {
-                                    onReconcile(parsedActualBalance, false)
-                                    actualBalanceInput = ""
-                                },
-                                modifier = Modifier.fillMaxWidth().height(36.dp)
+                            Box(
+                                modifier = Modifier
+                                    .size(24.dp)
+                                    .border(1.5.dp, Color.White.copy(alpha = 0.75f), CircleShape),
+                                contentAlignment = Alignment.Center
                             ) {
                                 Text(
-                                    text = "Just Sync Balance to $${"%,.2f".format(parsedActualBalance)} (No Adjustment)",
+                                    text = "?",
                                     style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = Color.White
+                                )
+                            }
+                        }
+
+                        // Quick PDF / CSV Statement Import button in header
+                        Surface(
+                            onClick = {
+                                if (!isParsingStatement) {
+                                    statementFileLauncher.launch(arrayOf("application/pdf", "text/*", "application/csv", "*/*"))
+                                }
+                            },
+                            shape = RoundedCornerShape(50),
+                            color = MintAccent
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                if (isParsingStatement) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(13.dp),
+                                        strokeWidth = 2.dp,
+                                        color = MintOnAccent
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = Lucide.Upload,
+                                        contentDescription = "Import Statement",
+                                        tint = MintOnAccent,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                }
+                                Spacer(modifier = Modifier.width(5.dp))
+                                Text(
+                                    text = if (isParsingStatement) "Reading..." else "PDF/CSV",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = MintOnAccent
                                 )
                             }
                         }
@@ -322,9 +267,9 @@ fun ReconcileScreen(
                 .fillMaxSize()
                 .padding(padding),
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 32.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            // 1. HERO BALANCE & ACTUAL BANK INPUT CARD
+            // 1. YNAB-STYLE 3-PART BALANCE HERO CARD + GUIDED "RECONCILE NOW" BUTTON
             item(key = "reconcile_hero_card") {
                 Box(
                     modifier = Modifier
@@ -333,29 +278,29 @@ fun ReconcileScreen(
                         .background(
                             brush = Brush.radialGradient(
                                 colors = listOf(NavyCardGlow, NavyCardSurface),
-                                center = Offset(480f, 180f),
-                                radius = 660f
+                                center = Offset(480f, 160f),
+                                radius = 640f
                             )
                         )
                         .border(1.dp, NavyCardBorder, RoundedCornerShape(20.dp))
                         .padding(18.dp)
                 ) {
                     Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                        // Top Stats Row: App Balance vs Pending Items
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.Bottom
                         ) {
                             Column {
                                 Text(
-                                    text = "APP BANK BALANCE",
+                                    text = "CLEARED BALANCE",
                                     style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
                                     color = NavyTextMuted,
                                     letterSpacing = 0.7.sp
                                 )
                                 Text(
                                     text = formatSignedCurrency(summary.clearedBalance),
-                                    style = MaterialTheme.typography.headlineSmall,
+                                    style = MaterialTheme.typography.headlineMedium,
                                     fontWeight = FontWeight.Bold,
                                     color = Color.White
                                 )
@@ -363,124 +308,218 @@ fun ReconcileScreen(
 
                             Column(horizontalAlignment = Alignment.End) {
                                 Text(
-                                    text = "UNCHECKED PENDING",
+                                    text = "WORKING BALANCE",
                                     style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
                                     color = NavyTextMuted,
                                     letterSpacing = 0.7.sp
                                 )
                                 Text(
-                                    text = if (summary.unclearedCount == 0) {
-                                        "None"
-                                    } else {
-                                        "${summary.unclearedCount} (${formatSignedCurrency(summary.unclearedNetDelta)})"
-                                    },
-                                    style = MaterialTheme.typography.titleSmall,
+                                    text = formatSignedCurrency(summary.workingBalance),
+                                    style = MaterialTheme.typography.titleMedium,
                                     fontWeight = FontWeight.SemiBold,
                                     color = MintAccent
                                 )
-                            }
-                        }
-
-                        HorizontalDivider(color = NavyCardBorder)
-
-                        // Actual Bank Balance Input (Strictly user-typed!)
-                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text(
-                                text = "What does your banking app show right now?",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = Color(0xFFD6DAE8),
-                                fontWeight = FontWeight.Medium
-                            )
-                            Text(
-                                text = if (!summary.hasEverReconciled) {
-                                    "Type your current checking balance below to sync BudgetQuest to your real bank."
-                                } else {
-                                    "Check off transactions below that posted in your bank, then enter your real balance."
-                                },
-                                style = MaterialTheme.typography.labelSmall,
-                                color = NavyTextMuted
-                            )
-
-                            OutlinedTextField(
-                                value = actualBalanceInput,
-                                onValueChange = { input ->
-                                    val filtered = input.filter { it.isDigit() || it == '.' || it == '-' }
-                                    actualBalanceInput = filtered
-                                },
-                                placeholder = {
+                                if (summary.unclearedCount > 0) {
                                     Text(
-                                        text = "Type real bank balance (e.g. 2450.75)",
-                                        color = NavyTextMuted.copy(alpha = 0.6f)
-                                    )
-                                },
-                                prefix = {
-                                    Text(
-                                        text = "$",
-                                        color = MintAccent,
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                },
-                                singleLine = true,
-                                keyboardOptions = KeyboardOptions(
-                                    keyboardType = KeyboardType.Decimal,
-                                    imeAction = ImeAction.Done
-                                ),
-                                colors = OutlinedTextFieldDefaults.colors(
-                                    focusedTextColor = Color.White,
-                                    unfocusedTextColor = Color.White,
-                                    focusedBorderColor = MintAccent,
-                                    unfocusedBorderColor = NavyCardBorder,
-                                    cursorColor = MintAccent,
-                                    focusedContainerColor = Color(0xFF131628),
-                                    unfocusedContainerColor = Color(0xFF131628)
-                                ),
-                                shape = RoundedCornerShape(14.dp),
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                        }
-
-                        // Live Difference Pill
-                        if (difference != null) {
-                            val badgeBg = when {
-                                isBalanced -> MintAccent.copy(alpha = 0.18f)
-                                difference > 0 -> StatusAmber.copy(alpha = 0.18f)
-                                else -> CoralSoft.copy(alpha = 0.18f)
-                            }
-                            val badgeFg = when {
-                                isBalanced -> MintAccent
-                                difference > 0 -> Color(0xFFFBBF24)
-                                else -> CoralSoft
-                            }
-                            val badgeLabel = when {
-                                isBalanced -> "In sync — $0.00 difference!"
-                                !summary.hasEverReconciled -> "First reconcile — tap below to set starting balance"
-                                difference > 0 -> "Bank is +$${"%,.2f".format(difference)} higher than cleared"
-                                else -> "Bank is -$${"%,.2f".format(-difference)} lower than cleared"
-                            }
-
-                            Surface(
-                                color = badgeBg,
-                                shape = RoundedCornerShape(10.dp),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Icon(
-                                        imageVector = if (isBalanced) Lucide.CircleCheck else Lucide.CircleAlert,
-                                        contentDescription = null,
-                                        tint = badgeFg,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(8.dp))
-                                    Text(
-                                        text = badgeLabel,
-                                        style = MaterialTheme.typography.labelMedium,
-                                        fontWeight = FontWeight.Bold,
-                                        color = badgeFg
+                                        text = "${summary.unclearedCount} pending (${formatSignedCurrency(summary.unclearedNetDelta)})",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                        color = NavyTextMuted
                                     )
                                 }
+                            }
+                        }
+
+                        Button(
+                            onClick = {
+                                reconcileStep = if (summary.hasEverReconciled || summary.hasStartingBalance) 0 else 1
+                                enteredBankBalance = activeTargetBankBalance?.let { "%.2f".format(it) } ?: ""
+                                showReconcileDialog = true
+                            },
+                            modifier = Modifier.fillMaxWidth().height(48.dp),
+                            shape = RoundedCornerShape(14.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = MintAccent,
+                                contentColor = MintOnAccent
+                            )
+                        ) {
+                            Icon(Lucide.Scale, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = if (summary.hasEverReconciled || summary.hasStartingBalance) {
+                                    "Reconcile Now"
+                                } else {
+                                    "Set Starting Bank Balance"
+                                },
+                                fontWeight = FontWeight.ExtraBold
+                            )
+                        }
+                    }
+                }
+            }
+
+            // 1a. ADAPTIVE CONTEXTUAL NEXT-STEP GUIDE STRIP
+            if (!tipStripDismissed) {
+                item(key = "reconcile_contextual_tip") {
+                    val nextStepTip = when {
+                        !summary.hasEverReconciled && !summary.hasStartingBalance ->
+                            "Step 1: Tap 'Set Starting Bank Balance' above and enter what your banking app shows right now."
+                        summary.unapprovedCount > 0 ->
+                            "Step 2: Review & approve your newly imported items below so categories stay accurate."
+                        summary.unclearedCount > 0 ->
+                            "Step 3: Tap circles next to transactions that posted in your bank (✓), then tap 'Reconcile Now'."
+                        summary.clearedCount > 0 ->
+                            "Ready to save your checkpoint! Tap 'Reconcile Now' above to confirm and lock your cleared items."
+                        else ->
+                            "You're in sync! Check back next week or after importing your next bank PDF statement."
+                    }
+
+                    Surface(
+                        onClick = { showTutorialSheet = true },
+                        shape = RoundedCornerShape(12.dp),
+                        color = BrandEmerald.copy(alpha = 0.08f),
+                        border = BorderStroke(1.dp, BrandEmerald.copy(alpha = 0.25f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(start = 12.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Lucide.Lightbulb,
+                                contentDescription = null,
+                                tint = BrandEmerald,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = nextStepTip,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = "Tap for 4-step walkthrough",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                    fontWeight = FontWeight.Bold,
+                                    color = BrandEmerald
+                                )
+                            }
+                            IconButton(
+                                onClick = { tipStripDismissed = true },
+                                modifier = Modifier.size(28.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Lucide.X,
+                                    contentDescription = "Hide tip",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 1b. ACTIVE TARGET BALANCE TRACKER (when user tapped "Return & Check Transactions")
+            activeTargetBankBalance?.let { targetBal ->
+                item(key = "active_target_tracker") {
+                    val liveDiff = BankReconciler.computeDifference(targetBal, summary.clearedBalance)
+                    val matchedNow = BankReconciler.isBalanced(liveDiff)
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = if (matchedNow) MintAccent.copy(alpha = 0.16f) else StatusAmber.copy(alpha = 0.14f),
+                        border = BorderStroke(
+                            1.dp,
+                            if (matchedNow) MintAccent else StatusAmber.copy(alpha = 0.55f)
+                        )
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                Text(
+                                    text = "Target Bank Balance: ${formatSignedCurrency(targetBal)}",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = if (matchedNow) {
+                                        "Difference is $0.00 — ready to lock!"
+                                    } else {
+                                        val sign = if (liveDiff > 0) "+" else "-"
+                                        "Remaining difference: $sign$${"%,.2f".format(abs(liveDiff))}"
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (matchedNow) BrandEmeraldDark else Color(0xFFB45309)
+                                )
+                            }
+                            if (matchedNow) {
+                                Button(
+                                    onClick = {
+                                        onReconcile(targetBal, false)
+                                        lastCelebratedBalance = targetBal
+                                        activeTargetBankBalance = null
+                                        showSuccessCelebration = true
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                    shape = RoundedCornerShape(10.dp),
+                                    colors = ButtonDefaults.buttonColors(containerColor = MintAccent, contentColor = MintOnAccent)
+                                ) {
+                                    Text("Lock", fontWeight = FontWeight.ExtraBold)
+                                }
+                            } else {
+                                TextButton(onClick = { activeTargetBankBalance = null }) {
+                                    Text("Clear")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 1c. NEEDS APPROVAL REVIEW STRIP (YNAB separate approval workflow!)
+            if (summary.unapprovedCount > 0) {
+                item(key = "reconcile_unapproved_banner") {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = Color(0xFF0284C7).copy(alpha = 0.12f),
+                        border = BorderStroke(1.dp, Color(0xFF0284C7).copy(alpha = 0.4f))
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                                Icon(
+                                    imageVector = Lucide.CheckCheck,
+                                    contentDescription = null,
+                                    tint = Color(0xFF0284C7),
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = "${summary.unapprovedCount} to approve or review",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                            Button(
+                                onClick = onApproveAllTransactions,
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                                modifier = Modifier.height(32.dp),
+                                shape = RoundedCornerShape(50),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = Color(0xFF0284C7),
+                                    contentColor = Color.White
+                                )
+                            ) {
+                                Text("Approve All", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
                             }
                         }
                     }
@@ -505,7 +544,7 @@ fun ReconcileScreen(
                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 11.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.Center
                         ) {
@@ -520,13 +559,13 @@ fun ReconcileScreen(
                                     imageVector = Lucide.FileText,
                                     contentDescription = null,
                                     tint = BrandEmerald,
-                                    modifier = Modifier.size(18.dp)
+                                    modifier = Modifier.size(17.dp)
                                 )
                             }
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(
-                                text = if (isParsingStatement) "Reading PDF..." else "Import PDF / CSV",
-                                style = MaterialTheme.typography.labelLarge,
+                                text = if (isParsingStatement) "Reading..." else "Import PDF / CSV",
+                                style = MaterialTheme.typography.labelMedium,
                                 fontWeight = FontWeight.Bold,
                                 color = MaterialTheme.colorScheme.onSurface
                             )
@@ -544,7 +583,7 @@ fun ReconcileScreen(
                         )
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 11.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.Center
                         ) {
@@ -552,12 +591,12 @@ fun ReconcileScreen(
                                 imageVector = Lucide.BellRing,
                                 contentDescription = null,
                                 tint = if (pendingCaptures.isNotEmpty()) MintAccent else MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(18.dp)
+                                modifier = Modifier.size(17.dp)
                             )
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(
                                 text = if (pendingCaptures.isNotEmpty()) "Alerts (${pendingCaptures.size})" else "Bank Alerts",
-                                style = MaterialTheme.typography.labelLarge,
+                                style = MaterialTheme.typography.labelMedium,
                                 fontWeight = FontWeight.Bold,
                                 color = if (pendingCaptures.isNotEmpty()) Color.White else MaterialTheme.colorScheme.onSurface
                             )
@@ -592,71 +631,47 @@ fun ReconcileScreen(
                 }
             }
 
-            // 3. TAB SWITCHER: UNRECONCILED vs LOCKED HISTORY
-            item(key = "reconcile_tabs") {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f))
-                            .padding(3.dp),
-                        horizontalArrangement = Arrangement.spacedBy(3.dp)
-                    ) {
-                        val tabs = listOf(
-                            "Unreconciled (${openItems.size})",
-                            "Locked (${reconciledItems.size})"
-                        )
-                        tabs.forEachIndexed { idx, label ->
-                            val selected = activeTab == idx
-                            Box(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .clip(RoundedCornerShape(9.dp))
-                                    .background(if (selected) NavyCardSurface else Color.Transparent)
-                                    .clickable { activeTab = idx }
-                                    .padding(vertical = 8.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(
-                                    text = label,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                    color = if (selected) Color.White else MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
+            // 3. LIST CONTROLS: HIDE/SHOW RECONCILED + CHECK ALL
+            item(key = "reconcile_controls") {
+                val allChecked = openItems.isNotEmpty() && openItems.all { it.reconcileStatus == ReconcileStatus.CLEARED }
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    FilterChip(
+                        selected = showReconciledRows,
+                        onClick = { showReconciledRows = !showReconciledRows },
+                        label = {
+                            Text(
+                                text = if (showReconciledRows) "Hide Reconciled (${summary.reconciledCount})" else "Show Reconciled (${summary.reconciledCount})",
+                                style = MaterialTheme.typography.labelSmall
+                            )
+                        },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = if (showReconciledRows) Lucide.EyeOff else Lucide.Lock,
+                                contentDescription = null,
+                                modifier = Modifier.size(14.dp)
+                            )
                         }
-                    }
+                    )
 
-                    if (activeTab == 0 && openItems.isNotEmpty()) {
-                        val allChecked = openItems.all { it.reconcileStatus == ReconcileStatus.CLEARED }
-                        Row(
-                            modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
+                    if (openItems.isNotEmpty()) {
+                        TextButton(
+                            onClick = { onSetAllCleared(!allChecked) },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                            modifier = Modifier.height(30.dp)
                         ) {
                             Text(
-                                text = "${summary.clearedCount} checked • ${summary.unclearedCount} pending",
+                                text = if (allChecked) "Uncheck All" else "Check All (${openItems.size})",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                fontWeight = FontWeight.Bold
                             )
-                            TextButton(
-                                onClick = { onSetAllCleared(!allChecked) },
-                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                                modifier = Modifier.height(28.dp)
-                            ) {
-                                Text(
-                                    text = if (allChecked) "Uncheck All" else "Check All",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.Bold
-                                )
-                            }
                         }
                     }
                 }
             }
-
-            val visibleList = if (activeTab == 0) openItems else reconciledItems
 
             if (visibleList.isEmpty()) {
                 item(key = "reconcile_empty_list") {
@@ -672,22 +687,18 @@ fun ReconcileScreen(
                             verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             Icon(
-                                imageVector = if (activeTab == 0) Lucide.CircleCheck else Lucide.Lock,
+                                imageVector = Lucide.CircleCheck,
                                 contentDescription = null,
                                 tint = BrandEmerald,
                                 modifier = Modifier.size(30.dp)
                             )
                             Text(
-                                text = if (activeTab == 0) "All caught up!" else "No locked transactions yet",
+                                text = "All transactions reconciled!",
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.Bold
                             )
                             Text(
-                                text = if (activeTab == 0) {
-                                    "Import a bank CSV statement or log transactions to clear them here."
-                                } else {
-                                    "Transactions lock here once you complete a reconciliation."
-                                },
+                                text = "Tap 'Show Reconciled' above to view locked history, or import a bank PDF/CSV statement.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 textAlign = TextAlign.Center
@@ -715,6 +726,7 @@ fun ReconcileScreen(
                         border = BorderStroke(
                             1.dp,
                             when {
+                                !tx.approved -> Color(0xFF0284C7).copy(alpha = 0.65f)
                                 isCleared -> MintAccent.copy(alpha = 0.45f)
                                 else -> MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
                             }
@@ -726,7 +738,7 @@ fun ReconcileScreen(
                                 .padding(horizontal = 14.dp, vertical = 12.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            // Status Checkbox / Lock Icon
+                            // Cleared / Locked Indicator
                             Box(
                                 modifier = Modifier
                                     .size(28.dp)
@@ -763,7 +775,7 @@ fun ReconcileScreen(
 
                             Spacer(modifier = Modifier.width(12.dp))
 
-                            Column(modifier = Modifier.weight(1f)) {
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     Text(
                                         text = tx.merchant.ifBlank { if (isIncome) "Income" else "Expense" },
@@ -774,56 +786,85 @@ fun ReconcileScreen(
                                         overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.weight(1f, fill = false)
                                     )
-                                    if (tx.source != TransactionSource.MANUAL) {
+                                    val sourceTag = when (tx.source) {
+                                        TransactionSource.CSV_IMPORT -> "CSV"
+                                        TransactionSource.PDF_IMPORT -> "PDF"
+                                        TransactionSource.NOTIFICATION -> "ALERT"
+                                        TransactionSource.ADJUSTMENT -> "ADJ"
+                                        TransactionSource.STARTING_BALANCE -> "START"
+                                        else -> ""
+                                    }
+                                    if (sourceTag.isNotEmpty()) {
                                         Spacer(modifier = Modifier.width(6.dp))
-                                        val sourceTag = when (tx.source) {
-                                            TransactionSource.CSV_IMPORT -> "CSV"
-                                            TransactionSource.PDF_IMPORT -> "PDF"
-                                            TransactionSource.NOTIFICATION -> "ALERT"
-                                            TransactionSource.ADJUSTMENT -> "ADJ"
-                                            else -> ""
-                                        }
-                                        if (sourceTag.isNotEmpty()) {
-                                            Surface(
-                                                color = if (isCleared) MintAccent.copy(alpha = 0.18f) else MaterialTheme.colorScheme.primaryContainer,
-                                                shape = RoundedCornerShape(4.dp)
-                                            ) {
-                                                Text(
-                                                    text = sourceTag,
-                                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
-                                                    fontWeight = FontWeight.ExtraBold,
-                                                    color = if (isCleared) MintAccent else MaterialTheme.colorScheme.primary,
-                                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
-                                                )
-                                            }
+                                        Surface(
+                                            color = if (isCleared) MintAccent.copy(alpha = 0.18f) else MaterialTheme.colorScheme.primaryContainer,
+                                            shape = RoundedCornerShape(4.dp)
+                                        ) {
+                                            Text(
+                                                text = sourceTag,
+                                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
+                                                fontWeight = FontWeight.ExtraBold,
+                                                color = if (isCleared) MintAccent else MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                            )
                                         }
                                     }
                                 }
                                 Text(
                                     text = buildString {
                                         append(formatShortDate(tx.date))
-                                        if (envName != null) append(" • $envName")
-                                        else if (!isIncome) append(" • Uncategorized")
+                                        when {
+                                            tx.source == TransactionSource.STARTING_BALANCE -> append(" • Opening Balance")
+                                            tx.source == TransactionSource.ADJUSTMENT -> append(" • Bank Balance Adjustment")
+                                            envName != null -> append(" • $envName")
+                                            !isIncome -> append(" • Uncategorized")
+                                        }
                                     },
                                     style = MaterialTheme.typography.labelSmall,
                                     color = if (isCleared) NavyTextMuted else MaterialTheme.colorScheme.onSurfaceVariant,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
+                                if (tx.matchedNote.isNotBlank()) {
+                                    Text(
+                                        text = "🔗 ${tx.matchedNote}",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                        color = if (isCleared) MintAccent else BrandTeal,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
                             }
 
                             Spacer(modifier = Modifier.width(8.dp))
 
-                            Text(
-                                text = "${if (isIncome) "+" else "-"}$${"%,.2f".format(tx.amount)}",
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = when {
-                                    isIncome -> if (isCleared) MintAccent else BrandEmerald
-                                    isCleared -> Color.White
-                                    else -> MaterialTheme.colorScheme.onSurface
+                            Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text(
+                                    text = "${if (isIncome) "+" else "-"}$${"%,.2f".format(tx.amount)}",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = when {
+                                        isIncome -> if (isCleared) MintAccent else BrandEmerald
+                                        isCleared -> Color.White
+                                        else -> MaterialTheme.colorScheme.onSurface
+                                    }
+                                )
+                                if (!tx.approved) {
+                                    Surface(
+                                        onClick = { onApproveTransaction(tx) },
+                                        shape = RoundedCornerShape(50),
+                                        color = Color(0xFF0284C7)
+                                    ) {
+                                        Text(
+                                            text = "Approve",
+                                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                            fontWeight = FontWeight.Bold,
+                                            color = Color.White,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                        )
+                                    }
                                 }
-                            )
+                            }
                         }
                     }
                 }
@@ -831,12 +872,245 @@ fun ReconcileScreen(
         }
     }
 
-    // STATEMENT IMPORT PREVIEW SHEET (with interactive category picker + auto-create toggle!)
+    // GUIDED YNAB-STYLE RECONCILE DIALOG
+    if (showReconcileDialog) {
+        val parsedEntered = enteredBankBalance.replace(",", "").replace("$", "").trim().toDoubleOrNull()
+        val verdict = parsedEntered?.let { BankReconciler.classifyDiscrepancy(it, summary) }
+        val diffFromCleared = parsedEntered?.let { BankReconciler.computeDifference(it, summary.clearedBalance) }
+
+        AlertDialog(
+            onDismissRequest = { showReconcileDialog = false },
+            title = {
+                Text(
+                    text = if (reconcileStep == 0) "Reconcile Account" else "Enter Current Bank Balance",
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    if (reconcileStep == 0) {
+                        Text(
+                            text = "Is your bank's current cleared balance ${formatSignedCurrency(summary.clearedBalance)}?",
+                            style = MaterialTheme.typography.bodyLarge,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = "Check your banking app's posted balance (excluding pending transactions). Confirming locks all ${summary.clearedCount} checked transactions.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    } else {
+                        Text(
+                            text = "What is the current posted balance in your banking app right now?",
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                        OutlinedTextField(
+                            value = enteredBankBalance,
+                            onValueChange = { input ->
+                                enteredBankBalance = input.filter { it.isDigit() || it == '.' || it == '-' }
+                            },
+                            placeholder = { Text("e.g. 2450.75") },
+                            prefix = { Text("$", fontWeight = FontWeight.Bold) },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(
+                                keyboardType = KeyboardType.Decimal,
+                                imeAction = ImeAction.Done
+                            ),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+
+                        if (parsedEntered != null && verdict != null && diffFromCleared != null) {
+                            when (verdict) {
+                                ReconcileMatchVerdict.MATCHES_CLEARED -> {
+                                    Surface(
+                                        color = BrandEmerald.copy(alpha = 0.12f),
+                                        shape = RoundedCornerShape(10.dp),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Text(
+                                            text = "Your account looks great! Your cleared balance matches your bank ($0.00 difference).",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = BrandEmeraldDark,
+                                            modifier = Modifier.padding(10.dp)
+                                        )
+                                    }
+                                }
+                                ReconcileMatchVerdict.DIFFERS_BY_UNCLEARED -> {
+                                    Surface(
+                                        color = BrandTeal.copy(alpha = 0.12f),
+                                        shape = RoundedCornerShape(10.dp),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Text(
+                                            text = "Your balances are off by ${formatSignedCurrency(abs(diffFromCleared))}, which is the exact total of your ${summary.unclearedCount} pending/uncleared transaction${if (summary.unclearedCount == 1) "" else "s"}! You can reconcile your cleared items now and balances will match once pending items clear.",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = BrandTeal,
+                                            modifier = Modifier.padding(10.dp)
+                                        )
+                                    }
+                                }
+                                ReconcileMatchVerdict.NEEDS_ADJUSTMENT -> {
+                                    val dir = if (diffFromCleared < 0) "higher" else "lower"
+                                    Surface(
+                                        color = StatusAmber.copy(alpha = 0.14f),
+                                        shape = RoundedCornerShape(10.dp),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Text(
+                                            text = if (!summary.hasStartingBalance && !summary.hasEverReconciled) {
+                                                "We'll record a Starting Balance of ${formatSignedCurrency(diffFromCleared)} so your Cleared Balance matches ${formatSignedCurrency(parsedEntered)}."
+                                            } else {
+                                                "Your Cleared Balance in BudgetQuest is $${"%,.2f".format(abs(diffFromCleared))} $dir than your actual bank. You can return to check off missing items or create a balance adjustment."
+                                            },
+                                            style = MaterialTheme.typography.bodySmall,
+                                            fontWeight = FontWeight.Medium,
+                                            color = Color(0xFFB45309),
+                                            modifier = Modifier.padding(10.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                if (reconcileStep == 0) {
+                    Button(
+                        onClick = {
+                            onReconcile(summary.clearedBalance, false)
+                            lastCelebratedBalance = summary.clearedBalance
+                            activeTargetBankBalance = null
+                            showReconcileDialog = false
+                            showSuccessCelebration = true
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = MintAccent, contentColor = MintOnAccent)
+                    ) {
+                        Text("Yes, It Matches!", fontWeight = FontWeight.ExtraBold)
+                    }
+                } else {
+                    val actual = parsedEntered
+                    when (verdict) {
+                        ReconcileMatchVerdict.MATCHES_CLEARED -> {
+                            Button(
+                                onClick = {
+                                    if (actual != null) {
+                                        onReconcile(actual, false)
+                                        lastCelebratedBalance = actual
+                                        activeTargetBankBalance = null
+                                        showReconcileDialog = false
+                                        showSuccessCelebration = true
+                                    }
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = MintAccent, contentColor = MintOnAccent)
+                            ) {
+                                Text("Lock Reconciled", fontWeight = FontWeight.ExtraBold)
+                            }
+                        }
+                        ReconcileMatchVerdict.DIFFERS_BY_UNCLEARED -> {
+                            Button(
+                                onClick = {
+                                    onReconcile(summary.clearedBalance, false)
+                                    lastCelebratedBalance = summary.clearedBalance
+                                    activeTargetBankBalance = null
+                                    showReconcileDialog = false
+                                    showSuccessCelebration = true
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = MintAccent, contentColor = MintOnAccent)
+                            ) {
+                                Text("Reconcile Cleared", fontWeight = FontWeight.ExtraBold)
+                            }
+                        }
+                        ReconcileMatchVerdict.NEEDS_ADJUSTMENT -> {
+                            Button(
+                                onClick = {
+                                    if (actual != null) {
+                                        onReconcile(actual, true)
+                                        lastCelebratedBalance = actual
+                                        activeTargetBankBalance = null
+                                        showReconcileDialog = false
+                                        showSuccessCelebration = true
+                                    }
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = MintAccent, contentColor = MintOnAccent)
+                            ) {
+                                Text(
+                                    text = if (!summary.hasStartingBalance && !summary.hasEverReconciled) "Set Starting Balance" else "Create Adjustment & Finish",
+                                    fontWeight = FontWeight.ExtraBold
+                                )
+                            }
+                        }
+                        null -> {
+                            Button(onClick = {}, enabled = false) {
+                                Text("Continue")
+                            }
+                        }
+                    }
+                }
+            },
+            dismissButton = {
+                if (reconcileStep == 0) {
+                    TextButton(onClick = { reconcileStep = 1 }) {
+                        Text("No, Enter Balance")
+                    }
+                } else if (verdict == ReconcileMatchVerdict.NEEDS_ADJUSTMENT && parsedEntered != null) {
+                    TextButton(
+                        onClick = {
+                            activeTargetBankBalance = parsedEntered
+                            showReconcileDialog = false
+                        }
+                    ) {
+                        Text("Check Transactions")
+                    }
+                } else {
+                    TextButton(onClick = { showReconcileDialog = false }) {
+                        Text("Cancel")
+                    }
+                }
+            }
+        )
+    }
+
+    // YNAB-STYLE RECONCILIATION SUCCESS CELEBRATION DIALOG
+    if (showSuccessCelebration) {
+        AlertDialog(
+            onDismissRequest = { showSuccessCelebration = false },
+            icon = {
+                Icon(
+                    imageVector = Lucide.CircleCheck,
+                    contentDescription = null,
+                    tint = BrandEmerald,
+                    modifier = Modifier.size(36.dp)
+                )
+            },
+            title = { Text("Account Reconciled!", fontWeight = FontWeight.Bold) },
+            text = {
+                Text(
+                    text = "Your cleared balance (${formatSignedCurrency(lastCelebratedBalance)}) is locked in sync with your bank. Time for the reconciliation dance!",
+                    textAlign = TextAlign.Center
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = { showSuccessCelebration = false },
+                    colors = ButtonDefaults.buttonColors(containerColor = MintAccent, contentColor = MintOnAccent)
+                ) {
+                    Text("Done", fontWeight = FontWeight.ExtraBold)
+                }
+            }
+        )
+    }
+
+    // STATEMENT IMPORT PREVIEW SHEET (with 10-day Match badges, 3-day cutoff, auto-create & PayeeRule learning!)
     csvParseResult?.let { result ->
         CsvImportPreviewSheet(
             parseResult = result,
             itemById = itemById,
             categoriesWithItems = categoriesWithItems,
+            onLearnPayeeRule = onLearnPayeeRule,
             onDismiss = { csvParseResult = null },
             onConfirmImport = { selectedRows, autoCreate ->
                 onImportCsvRows(selectedRows, autoCreate)
@@ -859,6 +1133,16 @@ fun ReconcileScreen(
             onInjectSample = onInjectSampleCapture
         )
     }
+
+    // INTERACTIVE RECONCILIATION TUTORIAL SHEET
+    if (showTutorialSheet) {
+        ReconcileTutorialSheet(
+            onDismiss = {
+                ReconcileTutorialPrefs.markSeen(context)
+                showTutorialSheet = false
+            }
+        )
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -867,19 +1151,19 @@ fun CsvImportPreviewSheet(
     parseResult: CsvParseResult,
     itemById: Map<String, EnvelopeItem>,
     categoriesWithItems: List<CategoryWithItems> = emptyList(),
+    onLearnPayeeRule: (rawMerchant: String, cleanName: String, itemId: String?, itemName: String, catName: String) -> Unit = { _, _, _, _, _ -> },
     onDismiss: () -> Unit,
     onConfirmImport: (List<ParsedCsvTransaction>, Boolean) -> Unit
 ) {
     val selectedRowIndices = remember(parseResult) {
         mutableStateMapOf<Int, Boolean>().apply {
             parseResult.rows.forEach { row ->
-                // Auto-select non-duplicates; leave probable duplicates unchecked by default
-                put(row.rowIndex, !row.isProbableDuplicate)
+                // Auto-select new rows & 10-day matches; uncheck duplicates & rows older than lastReconciled - 3 days
+                put(row.rowIndex, !row.isProbableDuplicate && !row.isBeforeReconciledCutoff)
             }
         }
     }
 
-    // Allows user to assign or override each row's budget envelope before importing!
     val assignedItemByRow = remember(parseResult) {
         mutableStateMapOf<Int, String?>().apply {
             parseResult.rows.forEach { row ->
@@ -892,7 +1176,9 @@ fun CsvImportPreviewSheet(
 
     val selectedCount = selectedRowIndices.values.count { it }
     val duplicateCount = parseResult.rows.count { it.isProbableDuplicate }
-    val expenseRows = parseResult.rows.filter { it.type == TransactionType.EXPENSE && selectedRowIndices[it.rowIndex] == true }
+    val beforeCutoffCount = parseResult.rows.count { it.isBeforeReconciledCutoff }
+    val matchedExistingCount = parseResult.rows.count { it.matchedTransactionId != null && selectedRowIndices[it.rowIndex] == true }
+    val expenseRows = parseResult.rows.filter { it.type == TransactionType.EXPENSE && selectedRowIndices[it.rowIndex] == true && it.matchedTransactionId == null }
     val categorizedCount = expenseRows.count { assignedItemByRow[it.rowIndex] != null }
     val uncategorizedCount = expenseRows.size - categorizedCount
 
@@ -919,7 +1205,10 @@ fun CsvImportPreviewSheet(
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        text = "${parseResult.detectedFormat} • ${parseResult.rows.size} rows found",
+                        text = buildString {
+                            append("${parseResult.detectedFormat} • ${parseResult.rows.size} rows")
+                            if (matchedExistingCount > 0) append(" • $matchedExistingCount matched")
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -981,15 +1270,19 @@ fun CsvImportPreviewSheet(
                 }
             }
 
-            if (duplicateCount > 0) {
+            if (duplicateCount > 0 || beforeCutoffCount > 0) {
                 Spacer(modifier = Modifier.height(6.dp))
                 Surface(
                     color = StatusAmber.copy(alpha = 0.12f),
                     shape = RoundedCornerShape(10.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
+                    val notes = buildList {
+                        if (beforeCutoffCount > 0) add("$beforeCutoffCount older than last reconcile")
+                        if (duplicateCount > 0) add("$duplicateCount probable duplicate${if (duplicateCount == 1) "" else "s"}")
+                    }
                     Text(
-                        text = "$duplicateCount probable duplicate${if (duplicateCount == 1) "" else "s"} unchecked automatically.",
+                        text = "${notes.joinToString(" • ")} unchecked automatically.",
                         style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.SemiBold,
                         color = Color(0xFFB45309),
@@ -1009,9 +1302,10 @@ fun CsvImportPreviewSheet(
                 items(parseResult.rows, key = { it.rowIndex }) { row ->
                     val checked = selectedRowIndices[row.rowIndex] == true
                     val isIncome = row.type == TransactionType.INCOME
+                    val isMatched = row.matchedTransactionId != null
                     val currentItemId = assignedItemByRow[row.rowIndex]
                     val matchedEnv = currentItemId?.let { itemById[it]?.name }
-                    val willAutoCreate = !isIncome && matchedEnv == null && autoCreateMissing
+                    val willAutoCreate = !isIncome && !isMatched && matchedEnv == null && autoCreateMissing
                     val autoCreateLabel = remember(row) {
                         val c = row.suggestedCategoryName?.takeIf { it.isNotBlank() } ?: "Other"
                         val i = row.suggestedItemName?.takeIf { it.isNotBlank() } ?: "Miscellaneous"
@@ -1024,7 +1318,11 @@ fun CsvImportPreviewSheet(
                         color = if (checked) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.2f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
                         border = BorderStroke(
                             1.dp,
-                            if (checked) BrandEmerald.copy(alpha = 0.45f) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
+                            when {
+                                isMatched && checked -> BrandTeal.copy(alpha = 0.65f)
+                                checked -> BrandEmerald.copy(alpha = 0.45f)
+                                else -> MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
+                            }
                         )
                     ) {
                         Row(
@@ -1051,7 +1349,15 @@ fun CsvImportPreviewSheet(
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
-                                    if (row.isProbableDuplicate) {
+                                    if (row.isBeforeReconciledCutoff) {
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text(
+                                            text = "• Before Reconcile",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = StatusWarning
+                                        )
+                                    } else if (row.isProbableDuplicate) {
                                         Spacer(modifier = Modifier.width(6.dp))
                                         Text(
                                             text = "• Duplicate?",
@@ -1061,7 +1367,22 @@ fun CsvImportPreviewSheet(
                                         )
                                     }
                                 }
-                                if (!isIncome) {
+                                if (isMatched) {
+                                    Surface(
+                                        shape = RoundedCornerShape(50),
+                                        color = BrandTeal.copy(alpha = 0.14f)
+                                    ) {
+                                        Text(
+                                            text = "🔗 Matches: ${row.matchedTransactionLabel ?: "Existing entry"}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = BrandTeal,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                        )
+                                    }
+                                } else if (!isIncome) {
                                     val pillBg = when {
                                         matchedEnv != null -> BrandEmerald.copy(alpha = 0.14f)
                                         willAutoCreate -> BrandTeal.copy(alpha = 0.14f)
@@ -1169,11 +1490,19 @@ fun CsvImportPreviewSheet(
             categoriesWithItems = categoriesWithItems,
             selectedItemId = assignedItemByRow[targetRow.rowIndex],
             onDismiss = { pickingRowForEnvelope = null },
-            onSelect = { _, pickedItem ->
+            onSelect = { pickedCat, pickedItem ->
                 val newId = pickedItem?.id
                 assignedItemByRow[targetRow.rowIndex] = newId
-                // Auto-apply to other unassigned rows from the same merchant in this statement!
-                if (newId != null) {
+                if (newId != null && pickedItem != null) {
+                    // Save a persistent PayeeRule so future months auto-categorize & rename this merchant!
+                    onLearnPayeeRule(
+                        targetRow.rawBankMerchant.ifBlank { targetRow.merchant },
+                        targetRow.merchant,
+                        newId,
+                        pickedItem.name,
+                        pickedCat?.category?.name.orEmpty()
+                    )
+                    // Also auto-apply to other unassigned rows from the same merchant in this statement
                     val targetNorm = MerchantCategorizer.normalize(targetRow.merchant)
                     val targetPrefix = targetNorm.split(" ").take(2).joinToString(" ")
                     if (targetPrefix.length >= 4) {
@@ -1238,7 +1567,6 @@ fun CapturedNotificationsSheet(
                 }
             }
 
-            // Permission & Enable Status Banner
             if (!hasPermission || !captureEnabled) {
                 Surface(
                     color = NavyCardSurface,
@@ -1448,7 +1776,9 @@ suspend fun parseStatementUri(
     existingTransactions: List<BudgetTransaction>,
     envelopeItems: List<EnvelopeItem>,
     categoriesWithItems: List<CategoryWithItems> = emptyList(),
-    incomeStreams: List<IncomeStream> = emptyList()
+    incomeStreams: List<IncomeStream> = emptyList(),
+    payeeRules: List<PayeeRule> = emptyList(),
+    lastReconciledAt: String = ""
 ): CsvParseResult {
     val mimeType = context.contentResolver.getType(uri).orEmpty().lowercase()
     val displayName = try {
@@ -1467,7 +1797,9 @@ suspend fun parseStatementUri(
             existingTransactions = existingTransactions,
             envelopeItems = envelopeItems,
             categoriesWithItems = categoriesWithItems,
-            incomeStreams = incomeStreams
+            incomeStreams = incomeStreams,
+            payeeRules = payeeRules,
+            lastReconciledAt = lastReconciledAt
         )
     } else {
         withContext(Dispatchers.IO) {
@@ -1477,7 +1809,9 @@ suspend fun parseStatementUri(
                 existingTransactions = existingTransactions,
                 envelopeItems = envelopeItems,
                 categoriesWithItems = categoriesWithItems,
-                incomeStreams = incomeStreams
+                incomeStreams = incomeStreams,
+                payeeRules = payeeRules,
+                lastReconciledAt = lastReconciledAt
             )
         }
     }

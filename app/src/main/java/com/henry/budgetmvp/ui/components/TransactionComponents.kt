@@ -4,6 +4,7 @@ import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -17,6 +18,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
@@ -28,9 +30,17 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import com.composables.icons.lucide.*
+import com.henry.budgetmvp.data.BudgetCategory
 import com.henry.budgetmvp.data.BudgetTransaction
 import com.henry.budgetmvp.data.CategoryWithItems
+import com.henry.budgetmvp.data.EnvelopeItem
 import com.henry.budgetmvp.data.TransactionType
+import com.henry.budgetmvp.ui.theme.MintAccent
+import com.henry.budgetmvp.ui.theme.MintOnAccent
+import com.henry.budgetmvp.ui.theme.NavyCardBorder
+import com.henry.budgetmvp.ui.theme.NavyCardSurface
+import com.henry.budgetmvp.ui.theme.NavyTextMuted
+import com.henry.budgetmvp.ui.theme.NavyTrack
 import com.henry.budgetmvp.util.ReceiptScanner
 import com.henry.budgetmvp.util.ThousandsSeparatorTransformation
 import com.henry.budgetmvp.util.formatIsoDate
@@ -353,6 +363,13 @@ fun TransactionEntrySheet(
     categoriesWithItems: List<CategoryWithItems>,
     incomeStreams: List<com.henry.budgetmvp.data.IncomeStream>,
     allTransactions: List<BudgetTransaction> = emptyList(),
+    onCreateCategoryAndItem: ((
+        existingCategoryId: String?,
+        newCategoryName: String,
+        itemName: String,
+        plannedAmount: Double,
+        onCreated: (BudgetCategory, EnvelopeItem) -> Unit
+    ) -> Unit)? = null,
     onDismiss: () -> Unit,
     onConfirm: (TransactionType, Double, String, String, String, String?, String?) -> Unit,
     onDelete: (() -> Unit)? = null
@@ -370,6 +387,10 @@ fun TransactionEntrySheet(
     var itemExpanded by remember { mutableStateOf(false) }
     var incomeSourceExpanded by remember { mutableStateOf(false) }
     var showEnvelopePicker by remember { mutableStateOf(false) }
+    var showQuickCreateDialog by remember { mutableStateOf(false) }
+    var quickCreatePrefillCategoryId by remember { mutableStateOf<String?>(null) }
+    var quickCreatePrefillItemName by remember { mutableStateOf("") }
+    var newlyCreatedEnvelopeDisplay by remember { mutableStateOf<Pair<String, String>?>(null) }
     
     var selectedCategory by remember { 
         mutableStateOf(
@@ -776,47 +797,102 @@ fun TransactionEntrySheet(
                             categoriesWithItems.find { it.category.id == item.categoryId }?.category?.name
                         }
                     }
+                    val resolvedEnvelopeLabel = when {
+                        selectedItem != null -> "${selectedItem.name} (${selectedParentCategory ?: "Budget"})"
+                        selectedItemId != null && newlyCreatedEnvelopeDisplay != null ->
+                            "${newlyCreatedEnvelopeDisplay!!.first} (${newlyCreatedEnvelopeDisplay!!.second})"
+                        else -> "Uncategorized (Assign Later)"
+                    }
+                    val hasSelectedEnvelope = selectedItem != null || (selectedItemId != null && newlyCreatedEnvelopeDisplay != null)
 
-                    Box(modifier = Modifier.fillMaxWidth()) {
-                        OutlinedTextField(
-                            value = if (selectedItem != null) {
-                                "${selectedItem.name} (${selectedParentCategory ?: "Budget"})"
-                            } else {
-                                "Uncategorized (Assign Later)"
-                            },
-                            onValueChange = {},
-                            readOnly = true,
-                            label = { Text("Budget Envelope (Optional)") },
-                            leadingIcon = {
-                                Icon(
-                                    imageVector = when {
-                                        selectedItem?.rollover == true -> Lucide.PiggyBank
-                                        selectedItem?.favorite == true -> Lucide.Star
-                                        else -> Lucide.Wallet
-                                    },
-                                    contentDescription = null,
-                                    tint = when {
-                                        selectedItem?.rollover == true -> Color(0xFF0D9488)
-                                        selectedItem?.favorite == true -> Color(0xFFF59E0B)
-                                        selectedItem != null -> Color(0xFF059669)
-                                        else -> MaterialTheme.colorScheme.onSurfaceVariant
-                                    },
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            },
-                            trailingIcon = {
-                                Icon(Lucide.ChevronDown, contentDescription = "Pick Envelope")
-                            },
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        Box(
-                            modifier = Modifier
-                                .matchParentSize()
-                                .clickable {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Box(modifier = Modifier.fillMaxWidth()) {
+                            OutlinedTextField(
+                                value = resolvedEnvelopeLabel,
+                                onValueChange = {},
+                                readOnly = true,
+                                label = { Text("Budget Envelope (Optional)") },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = when {
+                                            selectedItem?.rollover == true -> Lucide.PiggyBank
+                                            selectedItem?.favorite == true -> Lucide.Star
+                                            else -> Lucide.Wallet
+                                        },
+                                        contentDescription = null,
+                                        tint = when {
+                                            selectedItem?.rollover == true -> Color(0xFF0D9488)
+                                            selectedItem?.favorite == true -> Color(0xFFF59E0B)
+                                            hasSelectedEnvelope -> MintAccent
+                                            else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                        },
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                },
+                                trailingIcon = {
+                                    Icon(Lucide.ChevronDown, contentDescription = "Pick Envelope")
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .matchParentSize()
+                                    .clickable {
+                                        focusManager.clearFocus()
+                                        showEnvelopePicker = true
+                                    }
+                            )
+                        }
+
+                        if (onCreateCategoryAndItem != null) {
+                            Surface(
+                                onClick = {
                                     focusManager.clearFocus()
-                                    showEnvelopePicker = true
+                                    quickCreatePrefillCategoryId = selectedCategory?.category?.id
+                                    quickCreatePrefillItemName = if (selectedItemId == null && merchant.isNotBlank()) merchant else ""
+                                    showQuickCreateDialog = true
+                                },
+                                shape = RoundedCornerShape(12.dp),
+                                color = if (!hasSelectedEnvelope) NavyCardSurface else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (!hasSelectedEnvelope) MintAccent.copy(alpha = 0.55f) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)
+                                ),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Icon(
+                                            imageVector = Lucide.FolderPlus,
+                                            contentDescription = null,
+                                            tint = if (!hasSelectedEnvelope) MintAccent else MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Text(
+                                            text = if (!hasSelectedEnvelope) {
+                                                "No matching envelope? Create category & item"
+                                            } else {
+                                                "Create a new category or item"
+                                            },
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            color = if (!hasSelectedEnvelope) Color.White else MaterialTheme.colorScheme.onSurface
+                                        )
+                                    }
+                                    Icon(
+                                        imageVector = Lucide.Plus,
+                                        contentDescription = "Create",
+                                        tint = if (!hasSelectedEnvelope) MintAccent else MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(16.dp)
+                                    )
                                 }
-                        )
+                            }
+                        }
                     }
                 }
 
@@ -907,12 +983,47 @@ fun TransactionEntrySheet(
                 EnvelopePickerSheet(
                     categoriesWithItems = categoriesWithItems,
                     selectedItemId = selectedItemId,
+                    onRequestCreateNew = if (onCreateCategoryAndItem != null) {
+                        { prefillCategoryId, prefillItemName ->
+                            showEnvelopePicker = false
+                            quickCreatePrefillCategoryId = prefillCategoryId
+                            quickCreatePrefillItemName = prefillItemName.ifBlank {
+                                if (selectedItemId == null && merchant.isNotBlank()) merchant else ""
+                            }
+                            showQuickCreateDialog = true
+                        }
+                    } else null,
                     onDismiss = { showEnvelopePicker = false },
                     onSelect = { cat, item ->
                         selectedCategory = cat
                         selectedItemId = item?.id
+                        newlyCreatedEnvelopeDisplay = null
                         isAutoCategorized = false
                         showEnvelopePicker = false
+                    }
+                )
+            }
+
+            if (showQuickCreateDialog && onCreateCategoryAndItem != null) {
+                QuickCreateEnvelopeDialog(
+                    categoriesWithItems = categoriesWithItems,
+                    initialCategoryId = quickCreatePrefillCategoryId,
+                    initialItemName = quickCreatePrefillItemName,
+                    suggestedPlannedAmount = amount.toDoubleOrNull()?.takeIf { it > 0.0 },
+                    onDismiss = { showQuickCreateDialog = false },
+                    onConfirmCreate = { existingCategoryId, newCategoryName, itemName, plannedAmount ->
+                        onCreateCategoryAndItem(
+                            existingCategoryId,
+                            newCategoryName,
+                            itemName,
+                            plannedAmount
+                        ) { createdCat, createdItem ->
+                            selectedCategory = CategoryWithItems(createdCat, listOf(createdItem))
+                            selectedItemId = createdItem.id
+                            newlyCreatedEnvelopeDisplay = createdItem.name to createdCat.name
+                            isAutoCategorized = false
+                        }
+                        showQuickCreateDialog = false
                     }
                 )
             }
@@ -953,6 +1064,7 @@ fun TransactionEntrySheet(
 fun EnvelopePickerSheet(
     categoriesWithItems: List<CategoryWithItems>,
     selectedItemId: String?,
+    onRequestCreateNew: ((prefillCategoryId: String?, prefillItemName: String) -> Unit)? = null,
     onDismiss: () -> Unit,
     onSelect: (CategoryWithItems?, com.henry.budgetmvp.data.EnvelopeItem?) -> Unit
 ) {
@@ -976,7 +1088,7 @@ fun EnvelopePickerSheet(
         else categoriesWithItems.mapNotNull { cat ->
             val catMatches = cat.category.name.contains(query, ignoreCase = true)
             val matchingItems = if (catMatches) cat.items else cat.items.filter { it.name.contains(query, ignoreCase = true) }
-            if (matchingItems.isEmpty()) null else cat.copy(items = matchingItems)
+            if (!catMatches && matchingItems.isEmpty()) null else cat.copy(items = matchingItems)
         }
     }
 
@@ -1027,6 +1139,61 @@ fun EnvelopePickerSheet(
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.fillMaxWidth()
                 )
+
+                if (onRequestCreateNew != null) {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Surface(
+                        onClick = { onRequestCreateNew(null, query.trim()) },
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(14.dp),
+                        color = NavyCardSurface,
+                        border = BorderStroke(1.dp, MintAccent.copy(alpha = 0.55f))
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(
+                                    imageVector = Lucide.FolderPlus,
+                                    contentDescription = null,
+                                    tint = MintAccent,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(10.dp))
+                                Column {
+                                    Text(
+                                        text = if (query.isNotBlank()) "Create \"${query.trim()}\"" else "Create New Category or Item",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = Color.White
+                                    )
+                                    Text(
+                                        text = "Add directly to your budget and select it now",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = NavyTextMuted
+                                    )
+                                }
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(50),
+                                color = MintAccent
+                            ) {
+                                Text(
+                                    text = "+ New",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = MintOnAccent,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                )
+                            }
+                        }
+                    }
+                }
 
                 Spacer(modifier = Modifier.height(12.dp))
 
@@ -1125,15 +1292,49 @@ fun EnvelopePickerSheet(
 
                     // All Categories & Envelopes
                     filteredCategories.forEach { cat ->
-                        if (cat.items.isNotEmpty()) {
+                        if (cat.items.isNotEmpty() || onRequestCreateNew != null) {
                             item(key = "cat_${cat.category.id}") {
-                                Text(
-                                    text = cat.category.name.uppercase(),
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.85f),
-                                    modifier = Modifier.padding(top = 10.dp, bottom = 2.dp)
-                                )
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(top = 10.dp, bottom = 2.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = cat.category.name.uppercase(),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.85f)
+                                    )
+                                    if (onRequestCreateNew != null) {
+                                        Surface(
+                                            onClick = { onRequestCreateNew(cat.category.id, query.trim()) },
+                                            shape = RoundedCornerShape(50),
+                                            color = NavyCardSurface,
+                                            border = BorderStroke(1.dp, NavyCardBorder)
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Icon(
+                                                    imageVector = Lucide.Plus,
+                                                    contentDescription = "Add item to ${cat.category.name}",
+                                                    tint = MintAccent,
+                                                    modifier = Modifier.size(12.dp)
+                                                )
+                                                Spacer(modifier = Modifier.width(3.dp))
+                                                Text(
+                                                    text = "Add Item",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = Color.White
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
                             }
                             items(cat.items, key = { "item_${it.id}" }) { item ->
                                 val isSelected = item.id == selectedItemId
@@ -1181,4 +1382,225 @@ fun EnvelopePickerSheet(
             }
         }
     }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun QuickCreateEnvelopeDialog(
+    categoriesWithItems: List<CategoryWithItems>,
+    initialCategoryId: String?,
+    initialItemName: String,
+    suggestedPlannedAmount: Double?,
+    onDismiss: () -> Unit,
+    onConfirmCreate: (
+        existingCategoryId: String?,
+        newCategoryName: String,
+        itemName: String,
+        plannedAmount: Double
+    ) -> Unit
+) {
+    val hasCategories = categoriesWithItems.isNotEmpty()
+    var createNewCategory by remember(initialCategoryId, hasCategories) {
+        mutableStateOf(!hasCategories || initialCategoryId == null)
+    }
+    var selectedExistingCategoryId by remember(initialCategoryId, categoriesWithItems) {
+        mutableStateOf(
+            initialCategoryId?.takeIf { id -> categoriesWithItems.any { it.category.id == id } }
+                ?: categoriesWithItems.firstOrNull()?.category?.id
+        )
+    }
+    var categoryDropdownExpanded by remember { mutableStateOf(false) }
+    var newCategoryName by remember { mutableStateOf("") }
+    var itemName by remember(initialItemName) { mutableStateOf(initialItemName) }
+    var plannedAmountText by remember { mutableStateOf("") }
+
+    val canSubmit = itemName.trim().isNotEmpty() && (
+        if (createNewCategory) newCategoryName.trim().isNotEmpty()
+        else !selectedExistingCategoryId.isNullOrBlank()
+    )
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = NavyCardSurface,
+        titleContentColor = Color.White,
+        textContentColor = Color.White,
+        icon = {
+            Icon(
+                imageVector = Lucide.FolderPlus,
+                contentDescription = null,
+                tint = MintAccent,
+                modifier = Modifier.size(26.dp)
+            )
+        },
+        title = {
+            Text(
+                text = "Create Budget Envelope",
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.Bold,
+                color = Color.White
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(
+                    text = "Add a category and item to your budget and attach it to this transaction right away.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = NavyTextMuted
+                )
+
+                if (hasCategories) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(NavyTrack.copy(alpha = 0.7f))
+                            .padding(3.dp),
+                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        val options = listOf(false to "Existing Category", true to "+ New Category")
+                        options.forEach { (isNew, label) ->
+                            val selected = createNewCategory == isNew
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(if (selected) MintAccent else Color.Transparent)
+                                    .clickable { createNewCategory = isNew }
+                                    .padding(vertical = 7.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = label,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.Medium,
+                                    color = if (selected) MintOnAccent else NavyTextMuted
+                                )
+                            }
+                        }
+                    }
+                }
+
+                val fieldColors = OutlinedTextFieldDefaults.colors(
+                    focusedTextColor = Color.White,
+                    unfocusedTextColor = Color.White,
+                    focusedBorderColor = MintAccent,
+                    unfocusedBorderColor = NavyCardBorder,
+                    focusedLabelColor = MintAccent,
+                    unfocusedLabelColor = NavyTextMuted,
+                    cursorColor = MintAccent
+                )
+
+                if (createNewCategory) {
+                    OutlinedTextField(
+                        value = newCategoryName,
+                        onValueChange = { newCategoryName = it },
+                        label = { Text("New Category Name") },
+                        placeholder = { Text("e.g., Pets, Subscriptions, Auto", color = NavyTextMuted) },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(
+                            imeAction = ImeAction.Next,
+                            capitalization = KeyboardCapitalization.Words
+                        ),
+                        colors = fieldColors,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                } else {
+                    val selectedCatName = categoriesWithItems
+                        .find { it.category.id == selectedExistingCategoryId }
+                        ?.category?.name ?: "Choose Category"
+                    ExposedDropdownMenuBox(
+                        expanded = categoryDropdownExpanded,
+                        onExpandedChange = { categoryDropdownExpanded = it }
+                    ) {
+                        OutlinedTextField(
+                            value = selectedCatName,
+                            onValueChange = {},
+                            readOnly = true,
+                            label = { Text("Category") },
+                            trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = categoryDropdownExpanded) },
+                            colors = fieldColors,
+                            modifier = Modifier.menuAnchor().fillMaxWidth()
+                        )
+                        ExposedDropdownMenu(
+                            expanded = categoryDropdownExpanded,
+                            onDismissRequest = { categoryDropdownExpanded = false }
+                        ) {
+                            categoriesWithItems.forEach { cat ->
+                                DropdownMenuItem(
+                                    text = { Text(cat.category.name) },
+                                    onClick = {
+                                        selectedExistingCategoryId = cat.category.id
+                                        categoryDropdownExpanded = false
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
+
+                OutlinedTextField(
+                    value = itemName,
+                    onValueChange = { itemName = it },
+                    label = { Text("Item / Envelope Name") },
+                    placeholder = { Text("e.g., Vet Visit, Netflix, Gas", color = NavyTextMuted) },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(
+                        imeAction = ImeAction.Next,
+                        capitalization = KeyboardCapitalization.Words
+                    ),
+                    colors = fieldColors,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                OutlinedTextField(
+                    value = plannedAmountText,
+                    onValueChange = { input ->
+                        if (input.count { it == '.' } <= 1 && input.all { it.isDigit() || it == '.' }) {
+                            plannedAmountText = input
+                        }
+                    },
+                    label = { Text("Monthly Planned Budget ($, Optional)") },
+                    placeholder = {
+                        Text(
+                            text = if (suggestedPlannedAmount != null) "0.00 (tx is $${"%.2f".format(suggestedPlannedAmount)})" else "0.00",
+                            color = NavyTextMuted
+                        )
+                    },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Number,
+                        imeAction = ImeAction.Done
+                    ),
+                    colors = fieldColors,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    onConfirmCreate(
+                        if (createNewCategory) null else selectedExistingCategoryId,
+                        newCategoryName.trim(),
+                        itemName.trim(),
+                        plannedAmountText.toDoubleOrNull() ?: 0.0
+                    )
+                },
+                enabled = canSubmit,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = MintAccent,
+                    contentColor = MintOnAccent,
+                    disabledContainerColor = NavyTrack,
+                    disabledContentColor = NavyTextMuted
+                )
+            ) {
+                Text("Create & Select", fontWeight = FontWeight.ExtraBold)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel", color = NavyTextMuted)
+            }
+        }
+    )
 }

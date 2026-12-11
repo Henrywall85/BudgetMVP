@@ -17,18 +17,25 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.composables.icons.lucide.*
 import com.henry.budgetmvp.data.BudgetTransaction
 import com.henry.budgetmvp.data.CategoryWithItems
 import com.henry.budgetmvp.data.EnvelopeItem
+import com.henry.budgetmvp.data.TransactionSource
 import com.henry.budgetmvp.data.TransactionType
+import com.henry.budgetmvp.ui.theme.*
+import com.henry.budgetmvp.util.BankBalanceSummary
 import com.henry.budgetmvp.util.calculatePayDaysForMonth
 import java.time.LocalDate
 import java.time.YearMonth
@@ -57,6 +64,8 @@ fun CalendarScreen(
     streams: List<com.henry.budgetmvp.data.IncomeStream> = emptyList(),
     currentDate: LocalDate,
     checkingBuffer: Double = 0.0,
+    bankBalanceSummary: BankBalanceSummary? = null,
+    onOpenReconcile: () -> Unit = {},
     onUpdateCheckingBuffer: (Double) -> Unit = {},
     onPreviousMonth: () -> Unit,
     onNextMonth: () -> Unit,
@@ -90,30 +99,35 @@ fun CalendarScreen(
 
     val today = LocalDate.now()
 
-    Column(modifier = Modifier.fillMaxSize()) {
-        // 1. SQUARED EMERALD BANNER (Matching Home & Budget Pages)
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+    ) {
+        // 1. MIDNIGHT NAVY MONTH BANNER (Matches Budget & Home Pages)
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(Color(0xFF059669))
+                .background(NavyHeader)
                 .statusBarsPadding()
-                .padding(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 16.dp)
+                .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 14.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                IconButton(onClick = onPreviousMonth, modifier = Modifier.size(32.dp)) {
+                IconButton(onClick = onPreviousMonth, modifier = Modifier.size(36.dp)) {
                     Icon(Lucide.ChevronLeft, contentDescription = "Previous Month", tint = Color.White, modifier = Modifier.size(20.dp))
                 }
                 Text(
                     text = currentDate.format(DateTimeFormatter.ofPattern("MMMM yyyy")).uppercase(),
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Black,
-                    color = Color.White
+                    color = Color.White,
+                    letterSpacing = 0.8.sp
                 )
-                IconButton(onClick = onNextMonth, modifier = Modifier.size(32.dp)) {
+                IconButton(onClick = onNextMonth, modifier = Modifier.size(36.dp)) {
                     Icon(Lucide.ChevronRight, contentDescription = "Next Month", tint = Color.White, modifier = Modifier.size(20.dp))
                 }
             }
@@ -126,23 +140,37 @@ fun CalendarScreen(
         ) {
             Spacer(modifier = Modifier.height(12.dp))
 
-            // --- MODE SWITCHER ---
-            SingleChoiceSegmentedButtonRow(
-                modifier = Modifier.fillMaxWidth().padding(bottom = 16.dp)
+            // --- MODE SWITCHER (Matches BudgetScreen Navy Pill Strip) ---
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 14.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f))
+                    .padding(3.dp),
+                horizontalArrangement = Arrangement.spacedBy(3.dp)
             ) {
-            SegmentedButton(
-                selected = calendarViewMode == 0,
-                onClick = { calendarViewMode = 0 },
-                shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
-                label = { Text("Calendar Grid", style = MaterialTheme.typography.labelSmall) }
-            )
-            SegmentedButton(
-                selected = calendarViewMode == 1,
-                onClick = { calendarViewMode = 1 },
-                shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
-                label = { Text("Paycheck Planner", style = MaterialTheme.typography.labelSmall) }
-            )
-        }
+                val modes = listOf("Calendar Grid", "Paycheck Planner")
+                modes.forEachIndexed { index, label ->
+                    val selected = calendarViewMode == index
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(9.dp))
+                            .background(if (selected) NavyCardSurface else Color.Transparent)
+                            .clickable { calendarViewMode = index }
+                            .padding(vertical = 8.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                            color = if (selected) Color.White else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
 
         if (calendarViewMode == 0) {
             // --- CALENDAR GRID VIEW ---
@@ -164,7 +192,9 @@ fun CalendarScreen(
             // Calculate monthly paydays & actual/planned income entries
             val monthlyPaydayEntries = remember(streams, filteredTransactions, currentDate) {
                 val list = mutableListOf<CalendarEventEntry.PaydayEntry>()
-                val incomeTransactions = filteredTransactions.filter { it.type == TransactionType.INCOME }
+                val incomeTransactions = filteredTransactions.filter {
+                    it.type == TransactionType.INCOME && !TransactionSource.isBalanceOnly(it)
+                }
                 val matchedTxIds = mutableSetOf<String>()
 
                 streams.forEach { stream ->
@@ -228,69 +258,100 @@ fun CalendarScreen(
                 monthlyPaydayEntries.groupBy { it.paydayNum }
             }
 
-            // 2. Summary Card
+            // 2. Summary Card (Midnight Navy Radial Glow)
             val remainingToFund = (totalBillsAmount - totalPaidAmount).coerceAtLeast(0.0)
             val fundingRatio = if (totalBillsAmount > 0) (totalPaidAmount / totalBillsAmount).coerceIn(0.0, 1.0).toFloat() else 0f
 
-            Card(
-                modifier = Modifier.fillMaxWidth().padding(bottom = 16.dp),
-                shape = RoundedCornerShape(20.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 14.dp)
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(
+                        brush = Brush.radialGradient(
+                            colors = listOf(NavyCardGlow, NavyCardSurface),
+                            center = Offset(420f, 110f),
+                            radius = 560f
+                        )
+                    )
+                    .border(1.dp, NavyCardBorder, RoundedCornerShape(18.dp))
+                    .padding(16.dp)
             ) {
-                Column(modifier = Modifier.padding(16.dp)) {
+                Column {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column {
-                            Text("Monthly Bills", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            Text("$${"%,.2f".format(totalBillsAmount)}", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Black)
+                            Text(
+                                text = "MONTHLY BILLS",
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                color = NavyTextMuted,
+                                letterSpacing = 0.6.sp
+                            )
+                            Text(
+                                text = "$${"%,.2f".format(totalBillsAmount)}",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Black,
+                                color = Color.White
+                            )
                         }
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            Surface(
-                                color = Color(0xFF059669).copy(alpha = 0.12f),
-                                shape = RoundedCornerShape(8.dp)
-                            ) {
-                                Text(
-                                    text = "${(fundingRatio * 100).toInt()}% Funded",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.Bold,
-                                    color = Color(0xFF059669),
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                                )
-                            }
+                        Surface(
+                            color = MintAccent.copy(alpha = 0.16f),
+                            shape = RoundedCornerShape(50),
+                            border = BorderStroke(1.dp, MintAccent.copy(alpha = 0.35f))
+                        ) {
+                            Text(
+                                text = "${(fundingRatio * 100).toInt()}% Funded",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MintAccent,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                            )
                         }
                         Column(horizontalAlignment = Alignment.End) {
-                            Text("Remaining to Fund", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            Text("$${"%,.2f".format(remainingToFund)}", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Black, color = if (remainingToFund > 0) Color(0xFFEF6C00) else Color(0xFF059669))
+                            Text(
+                                text = "REMAINING",
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                color = NavyTextMuted,
+                                letterSpacing = 0.6.sp
+                            )
+                            Text(
+                                text = "$${"%,.2f".format(remainingToFund)}",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Black,
+                                color = if (remainingToFund > 0) Color(0xFFFBBF24) else MintAccent
+                            )
                         }
                     }
-                    
+
                     Spacer(modifier = Modifier.height(12.dp))
-                    
+
                     LinearProgressIndicator(
                         progress = { fundingRatio },
                         modifier = Modifier.fillMaxWidth().height(6.dp).clip(CircleShape),
-                        color = Color(0xFF059669),
-                        trackColor = MaterialTheme.colorScheme.surfaceVariant
+                        color = MintAccent,
+                        trackColor = NavyTrack,
+                        strokeCap = StrokeCap.Round,
+                        drawStopIndicator = {},
+                        gapSize = 0.dp
                     )
                 }
             }
 
-            // 3. Calendar Grid (Collapsible Week / Month)
+            // 3. Calendar Grid (Midnight Navy Collapsible Week / Month)
             var isCalendarExpanded by remember { mutableStateOf(false) }
 
-            Card(
+            Surface(
                 modifier = Modifier.fillMaxWidth(),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                shape = RoundedCornerShape(18.dp),
+                color = NavyCardSurface,
+                border = BorderStroke(1.dp, NavyCardBorder)
             ) {
                 Column(
                     modifier = Modifier
-                        .padding(8.dp)
+                        .padding(10.dp)
                         .animateContentSize(animationSpec = tween(durationMillis = 300, easing = FastOutSlowInEasing))
                 ) {
                     // Header Row (Clickable to Expand / Collapse)
@@ -309,7 +370,7 @@ fun CalendarScreen(
                                 textAlign = TextAlign.Center,
                                 style = MaterialTheme.typography.labelSmall,
                                 fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f)
+                                color = NavyTextMuted
                             )
                         }
                     }
@@ -330,24 +391,28 @@ fun CalendarScreen(
                             for (col in 0 until 7) {
                                 val slotIndex = row * 7 + col
                                 val day = slotIndex - firstDayOfWeek + 1
+                                val isSelectedDay = selectedDay == day && day in 1..daysInMonth
+                                val isTodayCell = isCurrentMonth && day == today.dayOfMonth
                                 Box(
                                     modifier = Modifier
                                         .weight(1f)
                                         .aspectRatio(1f)
                                         .padding(2.dp)
-                                        .clip(RoundedCornerShape(8.dp))
+                                        .clip(RoundedCornerShape(10.dp))
                                         .background(
-                                            if (selectedDay == day) MaterialTheme.colorScheme.primaryContainer 
-                                            else if (isCurrentMonth && day == today.dayOfMonth) Color(0xFF059669).copy(alpha = 0.1f)
-                                            else Color.Transparent
+                                            when {
+                                                isSelectedDay -> MintAccent
+                                                isTodayCell -> MintAccent.copy(alpha = 0.16f)
+                                                else -> Color.Transparent
+                                            }
                                         )
                                         .then(
-                                            if (isCurrentMonth && day == today.dayOfMonth && selectedDay != day) {
-                                                Modifier.border(1.5.dp, Color(0xFF059669), RoundedCornerShape(8.dp))
+                                            if (isTodayCell && !isSelectedDay) {
+                                                Modifier.border(1.5.dp, MintAccent, RoundedCornerShape(10.dp))
                                             } else Modifier
                                         )
-                                        .clickable(enabled = day in 1..daysInMonth) { 
-                                            selectedDay = if (selectedDay == day) null else day 
+                                        .clickable(enabled = day in 1..daysInMonth) {
+                                            selectedDay = if (selectedDay == day) null else day
                                         },
                                     contentAlignment = Alignment.Center
                                 ) {
@@ -356,8 +421,12 @@ fun CalendarScreen(
                                             Text(
                                                 text = day.toString(),
                                                 style = MaterialTheme.typography.bodySmall,
-                                                fontWeight = if (isCurrentMonth && day == today.dayOfMonth) FontWeight.Bold else FontWeight.Normal,
-                                                color = if (isCurrentMonth && day == today.dayOfMonth) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                                                fontWeight = if (isSelectedDay || isTodayCell) FontWeight.ExtraBold else FontWeight.Medium,
+                                                color = when {
+                                                    isSelectedDay -> MintOnAccent
+                                                    isTodayCell -> MintAccent
+                                                    else -> Color.White
+                                                }
                                             )
                                             val itemsOnDay = itemsByDueDay[day] ?: emptyList()
                                             val paydaysOnDay = paydaysByDay[day] ?: emptyList()
@@ -372,7 +441,7 @@ fun CalendarScreen(
                                                             modifier = Modifier
                                                                 .size(4.dp)
                                                                 .clip(CircleShape)
-                                                                .background(Color(0xFF059669))
+                                                                .background(if (isSelectedDay) MintOnAccent else MintAccent)
                                                         )
                                                     }
                                                     if (itemsOnDay.isNotEmpty()) {
@@ -381,7 +450,7 @@ fun CalendarScreen(
                                                             modifier = Modifier
                                                                 .size(4.dp)
                                                                 .clip(CircleShape)
-                                                                .background(statusColor)
+                                                                .background(if (isSelectedDay) MintOnAccent else statusColor)
                                                         )
                                                     }
                                                 }
@@ -485,13 +554,15 @@ fun CalendarScreen(
                                 val spent = spentByItemId[item.id] ?: 0.0
                                 val isFunded = spent > 0.001
                                 val urgencyColor = getItemStatusColor(item, spent, today, currentDate)
-                                Card(
-                                    modifier = Modifier.fillMaxWidth().clickable { onEditItem(item) },
-                                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                                Surface(
+                                    onClick = { onEditItem(item) },
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = RoundedCornerShape(16.dp),
+                                    color = NavyCardSurface,
+                                    border = BorderStroke(1.dp, NavyCardBorder)
                                 ) {
                                     Row(
-                                        modifier = Modifier.padding(12.dp).fillMaxWidth(),
+                                        modifier = Modifier.padding(14.dp).fillMaxWidth(),
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.SpaceBetween
                                     ) {
@@ -499,28 +570,28 @@ fun CalendarScreen(
                                             Box(modifier = Modifier.size(10.dp).clip(CircleShape).background(urgencyColor))
                                             Spacer(modifier = Modifier.width(12.dp))
                                             Column {
-                                                Text(item.name, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.bodyLarge)
-                                                Spacer(modifier = Modifier.height(2.dp))
+                                                Text(item.name, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.bodyLarge, color = Color.White)
+                                                Spacer(modifier = Modifier.height(3.dp))
                                                 Surface(
                                                     color = when {
-                                                        isFunded -> Color(0xFF059669).copy(alpha = 0.15f)
-                                                        urgencyColor == Color(0xFFDC2626) -> Color(0xFFDC2626).copy(alpha = 0.15f)
-                                                        else -> Color(0xFFEF6C00).copy(alpha = 0.15f)
+                                                        isFunded -> MintAccent.copy(alpha = 0.16f)
+                                                        urgencyColor == CoralSoft -> CoralSoft.copy(alpha = 0.16f)
+                                                        else -> Color(0xFFF59E0B).copy(alpha = 0.16f)
                                                     },
                                                     shape = RoundedCornerShape(6.dp)
                                                 ) {
                                                     Text(
                                                         text = when {
                                                             isFunded -> "PAID"
-                                                            urgencyColor == Color(0xFFDC2626) -> "OVERDUE"
+                                                            urgencyColor == CoralSoft -> "OVERDUE"
                                                             else -> "DUE DAY ${item.dueDay}${getOrdinalSuffix(item.dueDay ?: 0)}"
                                                         },
                                                         style = MaterialTheme.typography.labelSmall,
                                                         fontWeight = FontWeight.Bold,
                                                         color = when {
-                                                            isFunded -> Color(0xFF059669)
-                                                            urgencyColor == Color(0xFFDC2626) -> Color(0xFFDC2626)
-                                                            else -> Color(0xFFEF6C00)
+                                                            isFunded -> MintAccent
+                                                            urgencyColor == CoralSoft -> CoralSoft
+                                                            else -> Color(0xFFFBBF24)
                                                         },
                                                         modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                                                     )
@@ -532,19 +603,20 @@ fun CalendarScreen(
                                             Text(
                                                 text = "$${"%,.2f".format(item.targetAmount)}",
                                                 fontWeight = FontWeight.Black,
-                                                style = MaterialTheme.typography.titleMedium
+                                                style = MaterialTheme.typography.titleMedium,
+                                                color = Color.White
                                             )
                                             Spacer(modifier = Modifier.width(8.dp))
                                             IconButton(
                                                 onClick = { onMarkPaid(item, item.targetAmount) },
                                                 colors = IconButtonDefaults.filledIconButtonColors(
-                                                    containerColor = if (isFunded) Color(0xFF059669).copy(alpha = 0.15f) else MaterialTheme.colorScheme.surfaceVariant
+                                                    containerColor = if (isFunded) MintAccent.copy(alpha = 0.2f) else NavyTrack
                                                 )
                                             ) {
                                                 Icon(
                                                     Lucide.Check,
                                                     contentDescription = "Mark Paid",
-                                                    tint = if (isFunded) Color(0xFF059669) else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    tint = if (isFunded) MintAccent else NavyTextMuted,
                                                     modifier = Modifier.size(18.dp)
                                                 )
                                             }
@@ -553,12 +625,11 @@ fun CalendarScreen(
                                 }
                             }
                             is CalendarEventEntry.PaydayEntry -> {
-                                Card(
+                                Surface(
                                     modifier = Modifier.fillMaxWidth(),
-                                    colors = CardDefaults.cardColors(
-                                        containerColor = if (entry.isReceived) Color(0xFF059669).copy(alpha = 0.12f) else Color(0xFF059669).copy(alpha = 0.06f)
-                                    ),
-                                    border = BorderStroke(1.dp, if (entry.isReceived) Color(0xFF059669).copy(alpha = 0.4f) else Color(0xFF059669).copy(alpha = 0.2f))
+                                    shape = RoundedCornerShape(16.dp),
+                                    color = NavyCardSurface,
+                                    border = BorderStroke(1.dp, if (entry.isReceived) MintAccent.copy(alpha = 0.5f) else NavyCardBorder)
                                 ) {
                                     Row(
                                         modifier = Modifier.height(IntrinsicSize.Min).fillMaxWidth()
@@ -567,68 +638,69 @@ fun CalendarScreen(
                                             modifier = Modifier
                                                 .width(4.dp)
                                                 .fillMaxHeight()
-                                                .background(Color(0xFF059669))
+                                                .background(MintAccent)
                                         )
                                         Row(
-                                            modifier = Modifier.padding(12.dp).fillMaxWidth(),
+                                            modifier = Modifier.padding(14.dp).fillMaxWidth(),
                                             verticalAlignment = Alignment.CenterVertically,
                                             horizontalArrangement = Arrangement.SpaceBetween
                                         ) {
-                                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .size(36.dp)
-                                                    .clip(CircleShape)
-                                                    .background(Color(0xFF059669).copy(alpha = 0.15f)),
-                                                contentAlignment = Alignment.Center
-                                            ) {
-                                                Icon(
-                                                    Lucide.HandCoins,
-                                                    contentDescription = "Payday",
-                                                    tint = Color(0xFF059669),
-                                                    modifier = Modifier.size(18.dp)
-                                                )
+                                            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(36.dp)
+                                                        .clip(CircleShape)
+                                                        .background(MintAccent.copy(alpha = 0.16f)),
+                                                    contentAlignment = Alignment.Center
+                                                ) {
+                                                    Icon(
+                                                        Lucide.HandCoins,
+                                                        contentDescription = "Payday",
+                                                        tint = MintAccent,
+                                                        modifier = Modifier.size(18.dp)
+                                                    )
+                                                }
+                                                Spacer(modifier = Modifier.width(12.dp))
+                                                Column {
+                                                    Text(
+                                                        text = "${if (entry.isReceived) "Income" else "Payday"}: ${entry.sourceName.ifBlank { "Income Stream" }}",
+                                                        fontWeight = FontWeight.Bold,
+                                                        style = MaterialTheme.typography.bodyLarge,
+                                                        color = Color.White
+                                                    )
+                                                    val periodStr = if (entry.periodStart == entry.periodEnd) "Received" else "Pay Period: ${entry.periodStart.format(DateTimeFormatter.ofPattern("MMM d"))} – ${entry.periodEnd.format(DateTimeFormatter.ofPattern("MMM d"))}"
+                                                    Text(
+                                                        text = periodStr,
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = if (entry.isReceived) MintAccent else NavyTextMuted
+                                                    )
+                                                }
                                             }
-                                            Spacer(modifier = Modifier.width(12.dp))
-                                            Column {
-                                                Text(
-                                                    text = "${if (entry.isReceived) "Income" else "Payday"}: ${entry.sourceName.ifBlank { "Income Stream" }}",
-                                                    fontWeight = FontWeight.Bold,
-                                                    style = MaterialTheme.typography.bodyLarge
-                                                )
-                                                val periodStr = if (entry.periodStart == entry.periodEnd) "Received" else "Pay Period: ${entry.periodStart.format(DateTimeFormatter.ofPattern("MMM d"))} – ${entry.periodEnd.format(DateTimeFormatter.ofPattern("MMM d"))}"
-                                                Text(
-                                                    text = periodStr,
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = if (entry.isReceived) Color(0xFF059669) else MaterialTheme.colorScheme.onSurfaceVariant
-                                                )
-                                            }
-                                        }
 
-                                        Column(horizontalAlignment = Alignment.End) {
-                                            Text(
-                                                text = "+$${"%,.2f".format(entry.paycheckAmount)}",
-                                                fontWeight = FontWeight.Black,
-                                                style = MaterialTheme.typography.titleMedium,
-                                                color = Color(0xFF059669)
-                                            )
-                                            Surface(
-                                                color = if (entry.isReceived) Color(0xFF059669).copy(alpha = 0.15f) else MaterialTheme.colorScheme.surfaceVariant,
-                                                shape = RoundedCornerShape(4.dp)
-                                            ) {
+                                            Column(horizontalAlignment = Alignment.End) {
                                                 Text(
-                                                    text = if (entry.isReceived) "✓ Received" else "Planned",
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    fontWeight = FontWeight.Bold,
-                                                    color = if (entry.isReceived) Color(0xFF059669) else MaterialTheme.colorScheme.onSurfaceVariant,
-                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                    text = "+$${"%,.2f".format(entry.paycheckAmount)}",
+                                                    fontWeight = FontWeight.Black,
+                                                    style = MaterialTheme.typography.titleMedium,
+                                                    color = MintAccent
                                                 )
+                                                Surface(
+                                                    color = if (entry.isReceived) MintAccent.copy(alpha = 0.16f) else NavyTrack,
+                                                    shape = RoundedCornerShape(4.dp)
+                                                ) {
+                                                    Text(
+                                                        text = if (entry.isReceived) "✓ Received" else "Planned",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = if (entry.isReceived) MintAccent else NavyTextMuted,
+                                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                    )
+                                                }
                                             }
                                         }
                                     }
                                 }
                             }
-                        }
                     }
                 }
             }
@@ -649,6 +721,8 @@ fun CalendarScreen(
             val paycheckBuckets = remember(streams, currentDate) {
                 val events = mutableListOf<Triple<String, Int, Double>>()
                 streams.forEach { stream ->
+                    // Irregular / contractor streams have no fixed paydays, so skip fabricating a fake Day 1 paycheck
+                    if (stream.payScheduleType == "IRREGULAR") return@forEach
                     val days = calculatePayDaysForMonth(stream.payScheduleType, stream.anchorDate, stream.payDays, currentYearMonth)
                     if (days.isEmpty()) {
                         events.add(Triple(stream.sourceName, 1, stream.monthlyAmount))
@@ -693,18 +767,54 @@ fun CalendarScreen(
                         due in activeBucket.periodStartDay..activeBucket.periodEndDay
                     }.sortedBy { it.dueDay }
                 }
+                val hasSyncedBank = bankBalanceSummary != null &&
+                    (bankBalanceSummary.hasEverReconciled || bankBalanceSummary.hasStartingBalance)
+                val syncedWorkingBalance = bankBalanceSummary?.workingBalance ?: 0.0
+
+                // Detect if this paycheck was already logged/imported so we don't double-count it on top of workingBalance
+                val isPaycheckAlreadyReceived = remember(filteredTransactions, activeBucket) {
+                    filteredTransactions.any { tx ->
+                        tx.type == TransactionType.INCOME &&
+                            !TransactionSource.isBalanceOnly(tx) &&
+                            try {
+                                val txDay = LocalDate.parse(tx.date).dayOfMonth
+                                kotlin.math.abs(txDay - activeBucket.payday) <= 3
+                            } catch (_: Exception) {
+                                false
+                            }
+                    }
+                }
+
                 val totalAssignedBills = assignedBills.sumOf { it.targetAmount }
+                val totalRemainingUnpaidBills = assignedBills.sumOf { item ->
+                    val spent = spentByItemId[item.id] ?: 0.0
+                    (item.targetAmount - spent).coerceAtLeast(0.0)
+                }
+
+                val startingCash = if (hasSyncedBank) {
+                    syncedWorkingBalance + (if (isPaycheckAlreadyReceived) 0.0 else activeBucket.incomeAmount)
+                } else {
+                    checkingBuffer + activeBucket.incomeAmount
+                }
+
+                val periodBillsToDeduct = if (hasSyncedBank) totalRemainingUnpaidBills else totalAssignedBills
                 val periodNetCashFlow = activeBucket.incomeAmount - totalAssignedBills
-                val projectedEndingBalance = checkingBuffer + periodNetCashFlow
+                val projectedEndingBalance = startingCash - periodBillsToDeduct
                 val dipsIntoBuffer = checkingBuffer > 0.0 && projectedEndingBalance < checkingBuffer - 0.001
                 val overdraftRisk = projectedEndingBalance < -0.001
                 val isAtRisk = overdraftRisk || dipsIntoBuffer
 
                 // Compute running balance after each bill in chronological order
-                val runningBalances = remember(assignedBills, checkingBuffer, activeBucket.incomeAmount) {
-                    var running = checkingBuffer + activeBucket.incomeAmount
+                val runningBalances = remember(assignedBills, startingCash, hasSyncedBank, spentByItemId) {
+                    var running = startingCash
                     assignedBills.map { item ->
-                        running -= item.targetAmount
+                        val billCost = if (hasSyncedBank) {
+                            val spent = spentByItemId[item.id] ?: 0.0
+                            (item.targetAmount - spent).coerceAtLeast(0.0)
+                        } else {
+                            item.targetAmount
+                        }
+                        running -= billCost
                         item.id to running
                     }.toMap()
                 }
@@ -723,57 +833,101 @@ fun CalendarScreen(
                     verticalArrangement = Arrangement.spacedBy(14.dp),
                     contentPadding = PaddingValues(top = 4.dp, bottom = 112.dp)
                 ) {
-                    // Checking Buffer Quick-Edit Pill
+                    // Synced Bank Balance + Checking Buffer Side-by-Side Pills
                     item {
-                        Surface(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { showEditBufferSheet = true },
-                            shape = RoundedCornerShape(14.dp),
-                            color = MaterialTheme.colorScheme.surface,
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 14.dp, vertical = 10.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
+                            // Real Synced Bank Balance Card (Tap to Reconcile)
+                            Surface(
+                                onClick = onOpenReconcile,
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(14.dp),
+                                color = NavyCardSurface,
+                                border = BorderStroke(1.dp, if (hasSyncedBank) MintAccent.copy(alpha = 0.5f) else NavyCardBorder)
                             ) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Icon(
-                                        imageVector = Lucide.ShieldCheck,
-                                        contentDescription = null,
-                                        tint = Color(0xFF059669),
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(8.dp))
-                                    Column {
+                                Column(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
                                         Text(
-                                            text = "Checking Account Buffer",
-                                            style = MaterialTheme.typography.labelMedium,
-                                            fontWeight = FontWeight.Bold
-                                        )
-                                        Text(
-                                            text = "Minimum cushion to protect against overspending",
+                                            text = if (hasSyncedBank) "SYNCED BANK" else "REAL BANK",
                                             style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            fontWeight = FontWeight.Bold,
+                                            color = NavyTextMuted
+                                        )
+                                        Icon(
+                                            imageVector = Lucide.Scale,
+                                            contentDescription = "Reconcile",
+                                            tint = MintAccent,
+                                            modifier = Modifier.size(13.dp)
                                         )
                                     }
+                                    Text(
+                                        text = if (hasSyncedBank) {
+                                            if (syncedWorkingBalance < 0) "-$${"%,.2f".format(-syncedWorkingBalance)}"
+                                            else "$${"%,.2f".format(syncedWorkingBalance)}"
+                                        } else {
+                                            "Tap to Sync"
+                                        },
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Black,
+                                        color = if (hasSyncedBank) MintAccent else Color.White
+                                    )
+                                    Text(
+                                        text = if (hasSyncedBank) "Anchored to checking" else "Anchor cash flow",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = NavyTextMuted
+                                    )
                                 }
-                                Row(verticalAlignment = Alignment.CenterVertically) {
+                            }
+
+                            // Checking Buffer Cushion Pill (Tap to Edit)
+                            Surface(
+                                onClick = { showEditBufferSheet = true },
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(14.dp),
+                                color = MaterialTheme.colorScheme.surface,
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = "BUFFER CUSHION",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                        Icon(
+                                            imageVector = Lucide.Pencil,
+                                            contentDescription = "Edit Buffer",
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(13.dp)
+                                        )
+                                    }
                                     Text(
                                         text = "$${"%,.2f".format(checkingBuffer)}",
                                         style = MaterialTheme.typography.titleSmall,
                                         fontWeight = FontWeight.Black,
                                         color = Color(0xFF059669)
                                     )
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    Icon(
-                                        imageVector = Lucide.Pencil,
-                                        contentDescription = "Edit Buffer",
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.size(14.dp)
+                                    Text(
+                                        text = "Minimum safety floor",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 }
                             }
@@ -803,7 +957,7 @@ fun CalendarScreen(
                                     Spacer(modifier = Modifier.width(12.dp))
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(
-                                            text = if (overdraftRisk) "OVERDRAFT RISK IN THIS PAY PERIOD" else "RISK OF OVERSPENDING",
+                                            text = if (overdraftRisk) "OVERDRAFT RISK IN THIS PAY PERIOD" else "DIPS BELOW CHECKING BUFFER",
                                             style = MaterialTheme.typography.labelSmall,
                                             fontWeight = FontWeight.Black,
                                             color = bannerColor
@@ -811,9 +965,9 @@ fun CalendarScreen(
                                         Spacer(modifier = Modifier.height(2.dp))
                                         Text(
                                             text = if (overdraftRisk) {
-                                                "Bills exceed your paycheck + buffer by $${"%,.2f".format(-projectedEndingBalance)}. Consider moving a bill or lowering planned amounts."
+                                                "Projected checking drops to -$${"%,.2f".format(-projectedEndingBalance)} after remaining bills. Consider moving a bill or lowering planned amounts."
                                             } else {
-                                                "Bills exceed this paycheck by $${"%,.2f".format(-periodNetCashFlow)}, dipping into your $${"%,.2f".format(checkingBuffer)} cushion."
+                                                "Projected checking drops to $${"%,.2f".format(projectedEndingBalance)}, below your $${"%,.2f".format(checkingBuffer)} safety cushion."
                                             },
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurface
@@ -835,54 +989,81 @@ fun CalendarScreen(
                                 FilterChip(
                                     selected = isSelected,
                                     onClick = { selectedBucketIndex = idx },
-                                    leadingIcon = { Icon(Lucide.HandCoins, null, modifier = Modifier.size(16.dp), tint = if (isSelected) Color(0xFF059669) else MaterialTheme.colorScheme.onSurfaceVariant) },
+                                    leadingIcon = { Icon(Lucide.HandCoins, null, modifier = Modifier.size(16.dp), tint = if (isSelected) MintAccent else MaterialTheme.colorScheme.onSurfaceVariant) },
                                     label = { Text("Paycheck ${bucket.index} • Day ${bucket.payday} ($${"%,.0f".format(bucket.incomeAmount)})", fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal) },
-                                    colors = FilterChipDefaults.filterChipColors(selectedContainerColor = Color(0xFF059669).copy(alpha = 0.15f), selectedLabelColor = Color(0xFF059669))
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = NavyCardSurface,
+                                        selectedLabelColor = Color.White
+                                    ),
+                                    border = FilterChipDefaults.filterChipBorder(
+                                        enabled = true,
+                                        selected = isSelected,
+                                        selectedBorderColor = MintAccent.copy(alpha = 0.55f),
+                                        selectedBorderWidth = 1.dp
+                                    )
                                 )
                             }
                         }
                     }
                     item {
                         val cardAccent = when {
-                            overdraftRisk -> Color(0xFFDC2626)
-                            dipsIntoBuffer -> Color(0xFFEF6C00)
-                            else -> Color(0xFF059669)
+                            overdraftRisk -> CoralSoft
+                            dipsIntoBuffer -> Color(0xFFFBBF24)
+                            else -> MintAccent
                         }
-                        Card(
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(20.dp),
-                            colors = CardDefaults.cardColors(containerColor = cardAccent.copy(alpha = 0.09f)),
-                            border = BorderStroke(1.5.dp, cardAccent.copy(alpha = 0.35f))
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(20.dp))
+                                .background(
+                                    brush = Brush.radialGradient(
+                                        colors = listOf(NavyCardGlow, NavyCardSurface),
+                                        center = Offset(420f, 120f),
+                                        radius = 580f
+                                    )
+                                )
+                                .border(1.5.dp, cardAccent.copy(alpha = 0.45f), RoundedCornerShape(20.dp))
+                                .padding(18.dp)
                         ) {
-                            Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                                    Column {
-                                        Text("${activeBucket.sourceName} (Paycheck ${activeBucket.index})", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text("${activeBucket.sourceName} (Paycheck ${activeBucket.index})", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = Color.White)
                                         val startLocalDate = currentYearMonth.atDay(activeBucket.periodStartDay.coerceIn(1, currentYearMonth.lengthOfMonth()))
                                         val endLocalDate = currentYearMonth.atDay(activeBucket.periodEndDay.coerceIn(1, currentYearMonth.lengthOfMonth()))
                                         val dateRangeText = "${startLocalDate.format(DateTimeFormatter.ofPattern("MMM d"))} – ${endLocalDate.format(DateTimeFormatter.ofPattern("MMM d"))}"
-                                        Text("Funding Period: $dateRangeText", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        Text("Funding Period: $dateRangeText", style = MaterialTheme.typography.bodySmall, color = NavyTextMuted)
                                     }
-                                    Text("+$${"%,.2f".format(activeBucket.incomeAmount)}", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Black, color = Color(0xFF059669))
+                                    Text("+$${"%,.2f".format(activeBucket.incomeAmount)}", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Black, color = MintAccent)
                                 }
-                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                                HorizontalDivider(color = NavyCardBorder)
                                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                                     Column {
-                                        Text("Assigned Bills", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                        Text("-$${"%,.2f".format(totalAssignedBills)}", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                                        Text(
+                                            text = if (hasSyncedBank) "Remaining Unpaid Bills" else "Assigned Bills",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = NavyTextMuted
+                                        )
+                                        Text("-$${"%,.2f".format(periodBillsToDeduct)}", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = Color.White)
                                     }
                                     Column(horizontalAlignment = Alignment.End) {
                                         Text(
                                             text = when {
                                                 overdraftRisk -> "Overdraft Deficit"
                                                 dipsIntoBuffer -> "Dips Into Buffer"
+                                                hasSyncedBank -> "Projected Checking"
                                                 else -> "Projected Balance"
                                             },
                                             style = MaterialTheme.typography.labelSmall,
                                             fontWeight = FontWeight.Bold,
                                             color = cardAccent
                                         )
-                                        Text("$${"%,.2f".format(projectedEndingBalance)}", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Black, color = cardAccent)
+                                        Text(
+                                            text = if (projectedEndingBalance < 0) "-$${"%,.2f".format(-projectedEndingBalance)}" else "$${"%,.2f".format(projectedEndingBalance)}",
+                                            style = MaterialTheme.typography.titleLarge,
+                                            fontWeight = FontWeight.Black,
+                                            color = cardAccent
+                                        )
                                     }
                                 }
                             }
@@ -920,25 +1101,26 @@ fun CalendarScreen(
                                     HorizontalDivider(
                                         modifier = Modifier.weight(1f),
                                         thickness = 1.5.dp,
-                                        color = Color(0xFF059669).copy(alpha = 0.5f)
+                                        color = MintAccent.copy(alpha = 0.45f)
                                     )
                                     Surface(
-                                        color = Color(0xFF059669),
+                                        color = NavyCardSurface,
                                         shape = RoundedCornerShape(20.dp),
+                                        border = BorderStroke(1.dp, MintAccent.copy(alpha = 0.55f)),
                                         modifier = Modifier.padding(horizontal = 10.dp)
                                     ) {
                                         Text(
                                             text = "TODAY • ${today.format(DateTimeFormatter.ofPattern("MMM d")).uppercase()}",
                                             style = MaterialTheme.typography.labelSmall,
                                             fontWeight = FontWeight.ExtraBold,
-                                            color = Color.White,
+                                            color = MintAccent,
                                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp)
                                         )
                                     }
                                     HorizontalDivider(
                                         modifier = Modifier.weight(1f),
                                         thickness = 1.5.dp,
-                                        color = Color(0xFF059669).copy(alpha = 0.5f)
+                                        color = MintAccent.copy(alpha = 0.45f)
                                     )
                                 }
                             }
@@ -982,7 +1164,7 @@ fun CalendarScreen(
 
         AlertDialog(
             onDismissRequest = { itemToMarkPaid = null },
-            icon = { Icon(Lucide.Check, contentDescription = null, tint = Color(0xFF059669), modifier = Modifier.size(28.dp)) },
+            icon = { Icon(Lucide.Check, contentDescription = null, tint = MintAccent, modifier = Modifier.size(28.dp)) },
             title = { Text("Log Bill Payment", fontWeight = FontWeight.Bold) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -1016,9 +1198,12 @@ fun CalendarScreen(
                         }
                     },
                     enabled = parsedAmount > 0,
-                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF059669))
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MintAccent,
+                        contentColor = MintOnAccent
+                    )
                 ) {
-                    Text("Log Payment")
+                    Text("Log Payment", fontWeight = FontWeight.Bold)
                 }
             },
             dismissButton = {
@@ -1034,26 +1219,26 @@ fun CalendarScreen(
 private fun getCombinedStatusColor(items: List<EnvelopeItem>, spentMap: Map<String, Double>, today: LocalDate, currentDate: LocalDate): Color {
     val statuses = items.map { getItemStatusColor(it, spentMap[it.id] ?: 0.0, today, currentDate) }
     return when {
-        statuses.contains(Color(0xFFDC2626)) -> Color(0xFFDC2626)
-        statuses.contains(Color(0xFFEF6C00)) -> Color(0xFFEF6C00)
-        else -> Color(0xFF059669)
+        statuses.contains(CoralSoft) -> CoralSoft
+        statuses.contains(Color(0xFFFBBF24)) -> Color(0xFFFBBF24)
+        else -> MintAccent
     }
 }
 
 private fun getItemStatusColor(item: EnvelopeItem, spent: Double, today: LocalDate, currentDate: LocalDate): Color {
-    val dueDay = item.dueDay ?: return Color.Gray
+    val dueDay = item.dueDay ?: return NavyTextMuted
     val isFunded = spent > 0.001
-    if (isFunded) return Color(0xFF059669)
+    if (isFunded) return MintAccent
     val isCurrentMonth = today.year == currentDate.year && today.month == currentDate.month
     if (!isCurrentMonth) {
-        return if (currentDate.isBefore(today.withDayOfMonth(1))) Color(0xFFDC2626) else Color.Gray
+        return if (currentDate.isBefore(today.withDayOfMonth(1))) CoralSoft else NavyTextMuted
     }
     val daysUntil = dueDay - today.dayOfMonth
     return when {
-        daysUntil < 0 -> Color(0xFFDC2626)
-        daysUntil == 0 -> Color(0xFFDC2626)
-        daysUntil in 1..5 -> Color(0xFFEF6C00)
-        else -> Color.Gray
+        daysUntil < 0 -> CoralSoft
+        daysUntil == 0 -> CoralSoft
+        daysUntil in 1..5 -> Color(0xFFFBBF24)
+        else -> NavyTextMuted
     }
 }
 
@@ -1223,20 +1408,23 @@ private fun PaycheckBillRow(
     val dipsBelowBuffer = checkingBuffer > 0.0 && runningBalance < checkingBuffer - 0.001
     val isNegative = runningBalance < -0.001
     val balanceColor = when {
-        isNegative -> Color(0xFFDC2626)
-        dipsBelowBuffer -> Color(0xFFEF6C00)
-        else -> Color(0xFF059669)
+        isNegative -> CoralSoft
+        dipsBelowBuffer -> Color(0xFFFBBF24)
+        else -> MintAccent
     }
 
-    Card(
-        modifier = Modifier.fillMaxWidth().clickable { onEditItem() },
+    Surface(
+        onClick = onEditItem,
+        modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        color = NavyCardSurface,
         border = BorderStroke(
             1.dp,
-            if (isNegative) Color(0xFFDC2626).copy(alpha = 0.4f)
-            else if (dipsBelowBuffer) Color(0xFFEF6C00).copy(alpha = 0.4f)
-            else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
+            when {
+                isNegative -> CoralSoft.copy(alpha = 0.55f)
+                dipsBelowBuffer -> Color(0xFFFBBF24).copy(alpha = 0.5f)
+                else -> NavyCardBorder
+            }
         )
     ) {
         Row(
@@ -1245,22 +1433,22 @@ private fun PaycheckBillRow(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                Surface(shape = RoundedCornerShape(8.dp), color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f)) {
+                Surface(shape = RoundedCornerShape(8.dp), color = MintAccent.copy(alpha = 0.16f)) {
                     Text(
                         "Day ${item.dueDay}",
                         style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.primary,
+                        color = MintAccent,
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                     )
                 }
                 Spacer(modifier = Modifier.width(12.dp))
                 Column {
-                    Text(item.name, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.bodyMedium)
+                    Text(item.name, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.bodyMedium, color = Color.White)
                     Text(
                         text = if (isFunded) "✓ Paid ($${"%,.2f".format(spent)})" else "$${"%,.2f".format(spent)} of $${"%,.2f".format(item.targetAmount)}",
                         style = MaterialTheme.typography.labelSmall,
-                        color = if (isFunded) Color(0xFF059669) else MaterialTheme.colorScheme.onSurfaceVariant
+                        color = if (isFunded) MintAccent else NavyTextMuted
                     )
                     Text(
                         text = "Bal after bill: $${"%,.2f".format(runningBalance)}",
@@ -1271,18 +1459,18 @@ private fun PaycheckBillRow(
                 }
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("$${"%,.2f".format(item.targetAmount)}", fontWeight = FontWeight.Black, style = MaterialTheme.typography.titleMedium)
+                Text("$${"%,.2f".format(item.targetAmount)}", fontWeight = FontWeight.Black, style = MaterialTheme.typography.titleMedium, color = Color.White)
                 Spacer(modifier = Modifier.width(8.dp))
                 IconButton(
                     onClick = onMarkPaid,
                     colors = IconButtonDefaults.filledIconButtonColors(
-                        containerColor = if (isFunded) Color(0xFF059669).copy(alpha = 0.15f) else MaterialTheme.colorScheme.surfaceVariant
+                        containerColor = if (isFunded) MintAccent.copy(alpha = 0.2f) else NavyTrack
                     )
                 ) {
                     Icon(
                         Lucide.Check,
                         null,
-                        tint = if (isFunded) Color(0xFF059669) else MaterialTheme.colorScheme.onSurfaceVariant,
+                        tint = if (isFunded) MintAccent else NavyTextMuted,
                         modifier = Modifier.size(18.dp)
                     )
                 }
@@ -1332,7 +1520,7 @@ private fun EditBufferSheet(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Lucide.ShieldCheck, contentDescription = null, tint = Color(0xFF059669), modifier = Modifier.size(22.dp))
+                        Icon(Lucide.ShieldCheck, contentDescription = null, tint = MintAccent, modifier = Modifier.size(22.dp))
                         Spacer(modifier = Modifier.width(8.dp))
                         Text("Checking Buffer", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                     }
@@ -1378,9 +1566,12 @@ private fun EditBufferSheet(
                     onClick = { onSave(bufferText.toDoubleOrNull() ?: 0.0) },
                     modifier = Modifier.fillMaxWidth().height(50.dp),
                     shape = RoundedCornerShape(14.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF059669))
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MintAccent,
+                        contentColor = MintOnAccent
+                    )
                 ) {
-                    Text("Save Buffer", fontWeight = FontWeight.Bold, color = Color.White)
+                    Text("Save Buffer", fontWeight = FontWeight.ExtraBold)
                 }
 
                 Spacer(modifier = Modifier.height(16.dp))

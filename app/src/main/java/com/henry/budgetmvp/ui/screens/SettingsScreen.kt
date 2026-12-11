@@ -2,6 +2,7 @@ package com.henry.budgetmvp.ui.screens
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -10,18 +11,26 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.composables.icons.lucide.*
+import com.henry.budgetmvp.data.PayeeRule
 import com.henry.budgetmvp.service.NotificationCapturePrefs
-import com.henry.budgetmvp.ui.theme.BrandEmerald
+import com.henry.budgetmvp.ui.theme.CoralSoft
 import com.henry.budgetmvp.ui.theme.MintAccent
 import com.henry.budgetmvp.ui.theme.MintOnAccent
+import com.henry.budgetmvp.ui.theme.NavyCardBorder
+import com.henry.budgetmvp.ui.theme.NavyCardSurface
+import com.henry.budgetmvp.ui.theme.NavyHeader
+import com.henry.budgetmvp.ui.theme.NavyTextMuted
+import com.henry.budgetmvp.ui.theme.NavyTrack
 import com.henry.budgetmvp.ui.theme.ThemeMode
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -30,6 +39,8 @@ fun SettingsScreen(
     themeMode: ThemeMode = ThemeMode.SYSTEM,
     onThemeModeChange: (ThemeMode) -> Unit = {},
     pendingCaptureCount: Int = 0,
+    payeeRules: List<PayeeRule> = emptyList(),
+    onDeletePayeeRule: (PayeeRule) -> Unit = {},
     onNavigateToReconcile: () -> Unit = {},
     onInjectSampleCapture: () -> Unit = {},
     onNavigateBack: () -> Unit = {},
@@ -55,12 +66,16 @@ fun SettingsScreen(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    Column(modifier = Modifier.fillMaxSize()) {
-        // Consistent Emerald Top App Bar (guarantees status bar icon legibility)
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+    ) {
+        // Midnight Navy Top App Bar (Matches Budget, Home, Calendar & Transactions)
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(BrandEmerald)
+                .background(NavyHeader)
                 .statusBarsPadding()
                 .padding(start = 8.dp, end = 20.dp, top = 6.dp, bottom = 14.dp)
         ) {
@@ -81,7 +96,8 @@ fun SettingsScreen(
                     text = "APP SETTINGS",
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Black,
-                    color = Color.White
+                    color = Color.White,
+                    letterSpacing = 0.8.sp
                 )
             }
         }
@@ -94,19 +110,18 @@ fun SettingsScreen(
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
             // --- APPEARANCE / THEME SECTION ---
-            Card(
+            Surface(
                 modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(20.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+                shape = RoundedCornerShape(18.dp),
+                color = NavyCardSurface,
+                border = BorderStroke(1.dp, NavyCardBorder)
             ) {
                 Column(modifier = Modifier.padding(16.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Icon(
                             imageVector = Lucide.Palette,
                             contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
+                            tint = MintAccent,
                             modifier = Modifier.size(16.dp)
                         )
                         Spacer(modifier = Modifier.width(8.dp))
@@ -114,21 +129,40 @@ fun SettingsScreen(
                             text = "APPEARANCE",
                             style = MaterialTheme.typography.labelLarge,
                             fontWeight = FontWeight.ExtraBold,
-                            color = MaterialTheme.colorScheme.primary
+                            color = MintAccent,
+                            letterSpacing = 0.6.sp
                         )
                     }
 
                     Spacer(modifier = Modifier.height(14.dp))
 
                     val modes = ThemeMode.entries
-                    SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                        modes.forEachIndexed { index, mode ->
-                            SegmentedButton(
-                                selected = themeMode == mode,
-                                onClick = { onThemeModeChange(mode) },
-                                shape = SegmentedButtonDefaults.itemShape(index = index, count = modes.size),
-                                label = { Text(mode.label, style = MaterialTheme.typography.labelMedium) }
-                            )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(NavyTrack.copy(alpha = 0.65f))
+                            .padding(3.dp),
+                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        modes.forEach { mode ->
+                            val selected = themeMode == mode
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(9.dp))
+                                    .background(if (selected) MintAccent else Color.Transparent)
+                                    .clickable { onThemeModeChange(mode) }
+                                    .padding(vertical = 8.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = mode.label,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.Medium,
+                                    color = if (selected) MintOnAccent else NavyTextMuted
+                                )
+                            }
                         }
                     }
 
@@ -136,25 +170,24 @@ fun SettingsScreen(
                     Text(
                         text = "Match your phone's theme automatically or lock Light / Dark mode.",
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = NavyTextMuted
                     )
                 }
             }
 
             // --- BANK RECONCILIATION & NOTIFICATION CAPTURE SECTION ---
-            Card(
+            Surface(
                 modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(20.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+                shape = RoundedCornerShape(18.dp),
+                color = NavyCardSurface,
+                border = BorderStroke(1.dp, NavyCardBorder)
             ) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Icon(
                             imageVector = Lucide.BellRing,
                             contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
+                            tint = MintAccent,
                             modifier = Modifier.size(16.dp)
                         )
                         Spacer(modifier = Modifier.width(8.dp))
@@ -162,7 +195,8 @@ fun SettingsScreen(
                             text = "BANK RECONCILIATION & ALERTS",
                             style = MaterialTheme.typography.labelLarge,
                             fontWeight = FontWeight.ExtraBold,
-                            color = MaterialTheme.colorScheme.primary
+                            color = MintAccent,
+                            letterSpacing = 0.6.sp
                         )
                     }
 
@@ -175,7 +209,8 @@ fun SettingsScreen(
                             Text(
                                 text = "Auto-Capture Bank Alerts",
                                 style = MaterialTheme.typography.bodyLarge,
-                                fontWeight = FontWeight.Bold
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White
                             )
                             Text(
                                 text = if (hasNotificationAccess && notificationCaptureEnabled) {
@@ -186,7 +221,7 @@ fun SettingsScreen(
                                     "Paused • Turn on to queue purchase alerts for 1-tap approval"
                                 },
                                 style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                color = NavyTextMuted
                             )
                         }
                         Switch(
@@ -200,7 +235,13 @@ fun SettingsScreen(
                                     notificationCaptureEnabled = enabled
                                     NotificationCapturePrefs.setEnabled(context, enabled)
                                 }
-                            }
+                            },
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = MintOnAccent,
+                                checkedTrackColor = MintAccent,
+                                uncheckedThumbColor = NavyTextMuted,
+                                uncheckedTrackColor = NavyTrack
+                            )
                         )
                     }
 
@@ -212,7 +253,9 @@ fun SettingsScreen(
                                 NotificationCapturePrefs.openSystemListenerSettings(context)
                             },
                             modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(12.dp)
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = MintAccent),
+                            border = BorderStroke(1.dp, MintAccent.copy(alpha = 0.5f))
                         ) {
                             Icon(Lucide.ShieldCheck, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(8.dp))
@@ -245,30 +288,76 @@ fun SettingsScreen(
                         OutlinedButton(
                             onClick = onInjectSampleCapture,
                             modifier = Modifier.height(46.dp),
-                            shape = RoundedCornerShape(12.dp)
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White),
+                            border = BorderStroke(1.dp, NavyCardBorder)
                         ) {
-                            Icon(Lucide.Sparkles, contentDescription = null, modifier = Modifier.size(15.dp))
+                            Icon(Lucide.Sparkles, contentDescription = null, tint = MintAccent, modifier = Modifier.size(15.dp))
                             Spacer(modifier = Modifier.width(5.dp))
                             Text("Test Alert", style = MaterialTheme.typography.labelMedium)
+                        }
+                    }
+
+                    if (payeeRules.isNotEmpty()) {
+                        HorizontalDivider(color = NavyCardBorder)
+                        Text(
+                            text = "SAVED PAYEE RULES (${payeeRules.size})",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = MintAccent
+                        )
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            payeeRules.take(15).forEach { rule ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = rule.cleanPayeeName.ifBlank { rule.matchText },
+                                            style = MaterialTheme.typography.bodySmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = Color.White
+                                        )
+                                        Text(
+                                            text = "Contains \"${rule.matchText}\" → ${rule.defaultItemName.ifBlank { "Auto" }}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = NavyTextMuted
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = { onDeletePayeeRule(rule) },
+                                        modifier = Modifier.size(28.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Lucide.Trash2,
+                                            contentDescription = "Delete Rule",
+                                            tint = CoralSoft,
+                                            modifier = Modifier.size(15.dp)
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
                 }
             }
 
             // --- HOUSEHOLD SECTION ---
-            Card(
+            Surface(
                 modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(20.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+                shape = RoundedCornerShape(18.dp),
+                color = NavyCardSurface,
+                border = BorderStroke(1.dp, NavyCardBorder)
             ) {
                 Column(modifier = Modifier.padding(16.dp)) {
                     Text(
                         text = "HOUSEHOLD",
                         style = MaterialTheme.typography.labelLarge,
                         fontWeight = FontWeight.ExtraBold,
-                        color = MaterialTheme.colorScheme.primary
+                        color = MintAccent,
+                        letterSpacing = 0.6.sp
                     )
 
                     Spacer(modifier = Modifier.height(14.dp))
@@ -278,11 +367,11 @@ fun SettingsScreen(
                         modifier = Modifier.fillMaxWidth().height(52.dp),
                         shape = RoundedCornerShape(14.dp),
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = MaterialTheme.colorScheme.primaryContainer,
-                            contentColor = MaterialTheme.colorScheme.onPrimaryContainer
+                            containerColor = NavyTrack,
+                            contentColor = Color.White
                         )
                     ) {
-                        Icon(Lucide.Users, contentDescription = null)
+                        Icon(Lucide.Users, contentDescription = null, tint = MintAccent)
                         Spacer(modifier = Modifier.width(10.dp))
                         Text("MANAGE HOUSEHOLD MEMBERS", fontWeight = FontWeight.Bold)
                     }
@@ -292,25 +381,25 @@ fun SettingsScreen(
                     Text(
                         text = "Invite a spouse or family member to share this budget and sync data in real-time.",
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = NavyTextMuted
                     )
                 }
             }
 
             // --- DATA MANAGEMENT SECTION ---
-            Card(
+            Surface(
                 modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(20.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+                shape = RoundedCornerShape(18.dp),
+                color = NavyCardSurface,
+                border = BorderStroke(1.dp, NavyCardBorder)
             ) {
                 Column(modifier = Modifier.padding(16.dp)) {
                     Text(
                         text = "DATA MANAGEMENT",
                         style = MaterialTheme.typography.labelLarge,
                         fontWeight = FontWeight.ExtraBold,
-                        color = MaterialTheme.colorScheme.primary
+                        color = MintAccent,
+                        letterSpacing = 0.6.sp
                     )
 
                     Spacer(modifier = Modifier.height(14.dp))
@@ -319,11 +408,14 @@ fun SettingsScreen(
                         onClick = onManualSync,
                         modifier = Modifier.fillMaxWidth().height(52.dp),
                         shape = RoundedCornerShape(14.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = BrandEmerald)
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MintAccent,
+                            contentColor = MintOnAccent
+                        )
                     ) {
-                        Icon(Lucide.RefreshCw, contentDescription = null, tint = Color.White)
+                        Icon(Lucide.RefreshCw, contentDescription = null)
                         Spacer(modifier = Modifier.width(10.dp))
-                        Text("SYNC WITH CLOUD NOW", fontWeight = FontWeight.Bold, color = Color.White)
+                        Text("SYNC WITH CLOUD NOW", fontWeight = FontWeight.ExtraBold)
                     }
 
                     Spacer(modifier = Modifier.height(8.dp))
@@ -331,19 +423,19 @@ fun SettingsScreen(
                     Text(
                         text = "Pull the latest changes from Firebase and automatically merge data across all your synced devices.",
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = NavyTextMuted
                     )
 
                     Spacer(modifier = Modifier.height(16.dp))
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+                    HorizontalDivider(color = NavyCardBorder)
                     Spacer(modifier = Modifier.height(16.dp))
 
                     OutlinedButton(
                         onClick = { showClearTransactionsDialog = true },
                         modifier = Modifier.fillMaxWidth().height(52.dp),
                         shape = RoundedCornerShape(14.dp),
-                        colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.5f))
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = CoralSoft),
+                        border = BorderStroke(1.dp, CoralSoft.copy(alpha = 0.55f))
                     ) {
                         Icon(Lucide.Eraser, contentDescription = null)
                         Spacer(modifier = Modifier.width(8.dp))
@@ -355,19 +447,19 @@ fun SettingsScreen(
                     Text(
                         text = "Delete all logged income and expense transactions for every month while keeping your budget categories and income sources intact.",
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = NavyTextMuted
                     )
 
                     Spacer(modifier = Modifier.height(16.dp))
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+                    HorizontalDivider(color = NavyCardBorder)
                     Spacer(modifier = Modifier.height(16.dp))
 
                     OutlinedButton(
                         onClick = { showResetDialog = true },
                         modifier = Modifier.fillMaxWidth().height(52.dp),
                         shape = RoundedCornerShape(14.dp),
-                        colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.5f))
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = CoralSoft),
+                        border = BorderStroke(1.dp, CoralSoft.copy(alpha = 0.55f))
                     ) {
                         Icon(Lucide.Trash2, contentDescription = null)
                         Spacer(modifier = Modifier.width(8.dp))
@@ -379,7 +471,7 @@ fun SettingsScreen(
                     Text(
                         text = "This will permanently delete all budget items, income sources, and transactions for your entire household. This cannot be undone.",
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = NavyTextMuted
                     )
                 }
             }

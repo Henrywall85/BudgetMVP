@@ -103,6 +103,7 @@ class BudgetViewModel @Inject constructor(
                 
                 refreshHouseholdData(profile.householdId)
                 refreshPendingInvites(profile.email)
+                repository.syncPayeeRulesFromCloud(profile.householdId)
                 startRealtimeCloudSync(profile.householdId)
             } catch (e: Exception) {
                 e.printStackTrace()
@@ -369,6 +370,11 @@ class BudgetViewModel @Inject constructor(
         repository.getPendingCapturedNotifications()
             .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val payeeRules: StateFlow<List<PayeeRule>> = _householdId.flatMapLatest { hid ->
+        if (hid == null) flowOf(emptyList()) else repository.getPayeeRules(hid)
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
     fun leaveHousehold() {
         val uid = _userId.value ?: return
         viewModelScope.launch {
@@ -506,6 +512,96 @@ class BudgetViewModel @Inject constructor(
         }
     }
 
+    /**
+     * Creates a new BudgetCategory (if [existingCategoryId] is null) and a new EnvelopeItem
+     * sequentially so Room's foreign-key constraint is always satisfied, then invokes [onCreated]
+     * on the Main dispatcher so the Transaction form can immediately select the new envelope.
+     */
+    fun createCategoryAndItemForTransaction(
+        existingCategoryId: String?,
+        newCategoryName: String,
+        itemName: String,
+        plannedAmount: Double,
+        onCreated: (category: BudgetCategory, item: EnvelopeItem) -> Unit
+    ) {
+        val uid = _userId.value ?: ""
+        val hid = _householdId.value ?: uid
+        val currentMonth = _selectedMonthYear.value
+            ?: LocalDate.now().format(DateTimeFormatter.ofPattern("yyyy-MM"))
+        val trimmedItemName = itemName.trim()
+        if (trimmedItemName.isEmpty()) return
+
+        viewModelScope.launch {
+            _isSyncing.value = true
+            try {
+                val targetCategory = if (!existingCategoryId.isNullOrBlank()) {
+                    categoriesWithItems.value.find { it.category.id == existingCategoryId }?.category
+                } else {
+                    val trimmedCatName = newCategoryName.trim().ifBlank { "General" }
+                    // Reuse an existing category if the user typed a name that already exists (case-insensitive)
+                    val matchingExisting = categoriesWithItems.value
+                        .find { it.category.name.equals(trimmedCatName, ignoreCase = true) }
+                        ?.category
+                    if (matchingExisting != null) {
+                        matchingExisting
+                    } else {
+                        val createdCat = BudgetCategory(
+                            id = UUID.randomUUID().toString(),
+                            userId = uid,
+                            householdId = hid,
+                            monthYear = currentMonth,
+                            name = trimmedCatName,
+                            displayOrder = categoriesWithItems.value.size
+                        )
+                        handleSyncResult(repository.saveCategory(createdCat))
+                        createdCat
+                    }
+                } ?: return@launch
+
+                val existingSameItem = categoriesWithItems.value
+                    .find { it.category.id == targetCategory.id }
+                    ?.items
+                    ?.find { it.name.equals(trimmedItemName, ignoreCase = true) }
+
+                val finalItem = if (existingSameItem != null) {
+                    existingSameItem
+                } else {
+                    val sanitizedPlanned = plannedAmount.coerceAtLeast(0.0)
+                    val createdItem = EnvelopeItem(
+                        id = UUID.randomUUID().toString(),
+                        userId = uid,
+                        householdId = hid,
+                        monthYear = currentMonth,
+                        categoryId = targetCategory.id,
+                        name = trimmedItemName,
+                        targetAmount = sanitizedPlanned,
+                        allocatedAmount = sanitizedPlanned
+                    )
+                    handleSyncResult(repository.saveEnvelopeItem(createdItem))
+                    createdItem
+                }
+
+                onCreated(targetCategory, finalItem)
+                _statusMessage.emit(
+                    StatusMessage(
+                        "Added \"${finalItem.name}\" under ${targetCategory.name}",
+                        MessageType.SUCCESS
+                    )
+                )
+            } catch (e: Exception) {
+                e.printStackTrace()
+                _statusMessage.emit(
+                    StatusMessage(
+                        "Could not create envelope: ${e.localizedMessage ?: "error"}",
+                        MessageType.ERROR
+                    )
+                )
+            } finally {
+                _isSyncing.value = false
+            }
+        }
+    }
+
     fun updateCheckingBuffer(newBuffer: Double) {
         val profile = _userProfile.value ?: return
         val sanitized = newBuffer.coerceAtLeast(0.0)
@@ -590,11 +686,95 @@ class BudgetViewModel @Inject constructor(
         }
     }
 
+    fun approveTransaction(transaction: BudgetTransaction) {
+        if (transaction.approved) return
+        saveTransaction(transaction.copy(approved = true))
+    }
+
+    fun approveAllTransactions() {
+        val toApprove = transactions.value
+            .filter { !it.approved }
+            .map { it.copy(approved = true) }
+        if (toApprove.isEmpty()) return
+
+        viewModelScope.launch {
+            _isSyncing.value = true
+            try {
+                handleSyncResult(
+                    repository.saveTransactionsBatch(toApprove),
+                    successMessage = "Approved ${toApprove.size} transaction${if (toApprove.size == 1) "" else "s"}"
+                )
+            } catch (e: Exception) {
+                e.printStackTrace()
+            } finally {
+                _isSyncing.value = false
+            }
+        }
+    }
+
+    fun learnPayeeRule(
+        rawMerchant: String,
+        cleanPayeeName: String = "",
+        itemId: String?,
+        itemName: String = "",
+        categoryName: String = ""
+    ) {
+        val hid = _householdId.value ?: _userId.value ?: return
+        val uid = _userId.value ?: ""
+        val keyword = MerchantCategorizer.deriveMatchKeyword(rawMerchant)
+        if (keyword.length < 3) return
+
+        val resolvedClean = cleanPayeeName.ifBlank {
+            keyword.split(" ").joinToString(" ") { w -> w.replaceFirstChar { it.uppercase() } }
+        }
+
+        viewModelScope.launch {
+            try {
+                val existingRules = repository.getPayeeRulesSync(hid)
+                val existing = existingRules.firstOrNull {
+                    MerchantCategorizer.normalize(it.matchText) == MerchantCategorizer.normalize(keyword)
+                }
+                val rule = existing?.copy(
+                    cleanPayeeName = resolvedClean,
+                    defaultItemId = itemId ?: existing.defaultItemId,
+                    defaultItemName = itemName.ifBlank { existing.defaultItemName },
+                    defaultCategoryName = categoryName.ifBlank { existing.defaultCategoryName }
+                ) ?: PayeeRule(
+                    id = UUID.randomUUID().toString(),
+                    userId = uid,
+                    householdId = hid,
+                    matchText = keyword,
+                    matchOperator = "CONTAINS",
+                    cleanPayeeName = resolvedClean,
+                    defaultItemId = itemId,
+                    defaultItemName = itemName,
+                    defaultCategoryName = categoryName
+                )
+                repository.savePayeeRule(rule)
+            } catch (e: Exception) {
+                e.printStackTrace()
+            }
+        }
+    }
+
+    fun deletePayeeRule(rule: PayeeRule) {
+        viewModelScope.launch {
+            try {
+                handleSyncResult(repository.deletePayeeRule(rule), successMessage = "Deleted rule for ${rule.cleanPayeeName}")
+            } catch (e: Exception) {
+                e.printStackTrace()
+            }
+        }
+    }
+
     /**
-     * Completes a checking account reconciliation:
-     * 1. Locks all currently CLEARED transactions as RECONCILED.
-     * 2. Optionally creates a RECONCILED Balance Adjustment transaction if actualBankBalance != clearedBalance.
-     * 3. Updates UserProfile.reconciledBalance and reconciledAt.
+     * YNAB pure single-ledger reconciliation:
+     * 1. Computes difference = actualBankBalance - summary.clearedBalance.
+     * 2. If createAdjustment && diff != 0, creates ONE real Starting Balance (first time)
+     *    or Reconciliation Adjustment transaction marked RECONCILED + approved.
+     * 3. Locks all currently CLEARED transactions as RECONCILED + approved in ONE atomic Firestore WriteBatch.
+     * 4. Records reconciledAt = todayStr on UserProfile.
+     * Locking CLEARED -> RECONCILED never alters clearedBalance by even $0.01!
      */
     fun reconcileAccount(
         actualBankBalance: Double,
@@ -611,8 +791,10 @@ class BudgetViewModel @Inject constructor(
 
         val toLock = allTxs
             .filter { it.reconcileStatus == ReconcileStatus.CLEARED }
-            .map { it.copy(reconcileStatus = ReconcileStatus.RECONCILED) }
+            .map { it.copy(reconcileStatus = ReconcileStatus.RECONCILED, approved = true) }
             .toMutableList()
+
+        val isFirstStartingBalance = !summary.hasStartingBalance && !summary.hasEverReconciled
 
         if (createAdjustment && !BankReconciler.isBalanced(diff)) {
             toLock.add(
@@ -623,10 +805,11 @@ class BudgetViewModel @Inject constructor(
                     type = if (diff > 0) TransactionType.INCOME else TransactionType.EXPENSE,
                     amount = abs(diff),
                     date = todayStr,
-                    merchant = "Balance Adjustment",
-                    note = "Bank reconciliation adjustment",
+                    merchant = if (isFirstStartingBalance) "Starting Balance" else "Reconciliation Adjustment",
+                    note = if (isFirstStartingBalance) "Initial checking balance" else "Bank reconciliation adjustment",
                     reconcileStatus = ReconcileStatus.RECONCILED,
-                    source = TransactionSource.ADJUSTMENT
+                    source = if (isFirstStartingBalance) TransactionSource.STARTING_BALANCE else TransactionSource.ADJUSTMENT,
+                    approved = true
                 )
             )
         }
@@ -644,10 +827,13 @@ class BudgetViewModel @Inject constructor(
                 }
                 _userProfile.value = updatedProfile
                 val result = repository.upsertUserProfile(updatedProfile)
-                val msg = if (createAdjustment && !BankReconciler.isBalanced(diff)) {
-                    "Account reconciled with $${"%,.2f".format(abs(diff))} adjustment"
-                } else {
-                    "Account reconciled at $${"%,.2f".format(actualBankBalance)}"
+                val msg = when {
+                    createAdjustment && !BankReconciler.isBalanced(diff) && isFirstStartingBalance ->
+                        "Starting balance set — account reconciled at $${"%,.2f".format(actualBankBalance)}!"
+                    createAdjustment && !BankReconciler.isBalanced(diff) ->
+                        "Account reconciled with $${"%,.2f".format(abs(diff))} adjustment"
+                    else ->
+                        "Account reconciled at $${"%,.2f".format(summary.clearedBalance)}!"
                 }
                 handleSyncResult(result, successMessage = msg)
             } catch (e: Exception) {
@@ -676,15 +862,20 @@ class BudgetViewModel @Inject constructor(
                     rows = rows,
                     autoCreateMissing = autoCreateMissing
                 )
+                val summaryParts = buildList {
+                    if (outcome.importedCount > 0) add("${outcome.importedCount} new")
+                    if (outcome.matchedCount > 0) add("${outcome.matchedCount} matched")
+                }
                 val createdParts = buildList {
                     if (outcome.createdCategoriesCount > 0) add("${outcome.createdCategoriesCount} cat")
                     if (outcome.createdItemsCount > 0) add("${outcome.createdItemsCount} items")
                     if (outcome.createdIncomeCount > 0) add("${outcome.createdIncomeCount} income")
                 }
-                val suffix = if (createdParts.isNotEmpty()) " (auto-created ${createdParts.joinToString(", ")})" else ""
+                val baseMsg = if (summaryParts.isNotEmpty()) "Imported ${summaryParts.joinToString(", ")}" else "Statement processed"
+                val suffix = if (createdParts.isNotEmpty()) " (created ${createdParts.joinToString(", ")})" else ""
                 handleSyncResult(
                     outcome.syncResult,
-                    successMessage = "Imported ${outcome.importedCount} transaction${if (outcome.importedCount == 1) "" else "s"}$suffix"
+                    successMessage = "$baseMsg$suffix — ready to approve"
                 )
             } catch (e: Exception) {
                 e.printStackTrace()

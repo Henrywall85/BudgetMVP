@@ -29,6 +29,7 @@ import com.henry.budgetmvp.data.BudgetCategory
 import com.henry.budgetmvp.data.CapturedNotification
 import com.henry.budgetmvp.data.IncomeStream
 import com.henry.budgetmvp.data.EnvelopeItem
+import com.henry.budgetmvp.data.ReconcileStatus
 import com.henry.budgetmvp.data.TransactionSource
 import com.henry.budgetmvp.data.TransactionType
 import com.henry.budgetmvp.ui.screens.*
@@ -38,6 +39,8 @@ import com.henry.budgetmvp.data.MessageType
 import com.henry.budgetmvp.ui.theme.*
 import com.henry.budgetmvp.viewmodel.AuthViewModel
 import com.henry.budgetmvp.viewmodel.BudgetViewModel
+import com.henry.budgetmvp.util.BankReconciler
+import com.henry.budgetmvp.util.getEffectiveMonthlyIncome
 import com.henry.budgetmvp.util.getMonthlyGoalForMonth
 import java.time.LocalDate
 import java.time.YearMonth
@@ -106,6 +109,7 @@ fun AppNavigation(
     val categoriesWithItems by viewModel.categoriesWithItems.collectAsState()
     val transactions by viewModel.transactions.collectAsState()
     val pendingCapturedNotifications by viewModel.pendingCapturedNotifications.collectAsState()
+    val payeeRules by viewModel.payeeRules.collectAsState()
     val pendingInvites by viewModel.pendingInvites.collectAsState()
     val hasAnyBudgetData by viewModel.hasAnyBudgetData.collectAsState()
     val isSyncing by viewModel.isSyncing.collectAsState()
@@ -148,19 +152,35 @@ fun AppNavigation(
 
     val totalReceivedIncome = remember(filteredTransactions) {
         filteredTransactions.asSequence()
-            .filter { it.type == TransactionType.INCOME }
+            .filter { it.type == TransactionType.INCOME && !TransactionSource.isBalanceOnly(it) }
             .sumOf { it.amount }
     }
 
     val currentYearMonth = remember(currentDate) { YearMonth.from(currentDate) }
 
-    val totalPlannedIncomeForMonth = remember(streams, currentYearMonth) {
-        streams.sumOf { it.getMonthlyGoalForMonth(currentYearMonth) }
+    val receivedByStreamForMonth = remember(filteredTransactions) {
+        filteredTransactions.asSequence()
+            .filter {
+                it.type == TransactionType.INCOME &&
+                    !TransactionSource.isBalanceOnly(it) &&
+                    !it.incomeStreamId.isNullOrBlank()
+            }
+            .groupBy { it.incomeStreamId!! }
+            .mapValues { (_, txs) -> txs.sumOf { it.amount } }
+    }
+
+    val totalPlannedIncomeForMonth = remember(streams, currentYearMonth, receivedByStreamForMonth) {
+        streams.sumOf { stream ->
+            stream.getEffectiveMonthlyIncome(
+                yearMonth = currentYearMonth,
+                receivedForStream = receivedByStreamForMonth[stream.id] ?: 0.0
+            )
+        }
     }
 
     val totalSpentExpenses = remember(filteredTransactions) {
         filteredTransactions.asSequence()
-            .filter { it.type == TransactionType.EXPENSE }
+            .filter { it.type == TransactionType.EXPENSE && !TransactionSource.isBalanceOnly(it) }
             .sumOf { it.amount }
     }
 
@@ -194,6 +214,16 @@ fun AppNavigation(
     var showTransactionEditSheet by remember { mutableStateOf(false) }
     var editingTransaction by remember { mutableStateOf<BudgetTransaction?>(null) }
     var pendingApprovalCaptureId by remember { mutableStateOf<String?>(null) }
+    var reconciledEditWarningTarget by remember { mutableStateOf<BudgetTransaction?>(null) }
+
+    val requestEditTransaction: (BudgetTransaction) -> Unit = { tx ->
+        if (tx.reconcileStatus == ReconcileStatus.RECONCILED) {
+            reconciledEditWarningTarget = tx
+        } else {
+            editingTransaction = tx
+            showTransactionEditSheet = true
+        }
+    }
 
     var showLogoutDialog by remember { mutableStateOf(false) }
     var forceShowBudgetForMonth by remember { mutableStateOf<String?>(null) }
@@ -236,7 +266,8 @@ fun AppNavigation(
                         ModalDrawerSheet(
                             modifier = Modifier.width(310.dp),
                             drawerContainerColor = MaterialTheme.colorScheme.surface,
-                            drawerShape = RoundedCornerShape(topStart = 28.dp, bottomStart = 28.dp)
+                            drawerShape = RoundedCornerShape(topStart = 28.dp, bottomStart = 28.dp),
+                            windowInsets = WindowInsets(0)
                         ) {
                             val profileName = userProfile?.userName?.takeIf { it.isNotBlank() }
                                 ?: if (user?.email?.contains("henrywall", ignoreCase = true) == true) "Henry Wall"
@@ -244,69 +275,74 @@ fun AppNavigation(
 
                             val initials = profileName.split(" ").filter { it.isNotEmpty() }.take(2).map { it.first().uppercase() }.joinToString("")
                             
-                            Spacer(modifier = Modifier.height(24.dp))
-                            
-                            // Profile Header
-                            Column(modifier = Modifier.padding(horizontal = 24.dp)) {
-                                Surface(
-                                    modifier = Modifier.size(64.dp),
-                                    shape = CircleShape,
-                                    color = MaterialTheme.colorScheme.primaryContainer
-                                ) {
-                                    Box(contentAlignment = Alignment.Center) {
-                                        Text(
-                                            text = initials,
-                                            style = MaterialTheme.typography.headlineSmall,
-                                            fontWeight = FontWeight.Bold,
-                                            color = MaterialTheme.colorScheme.primary
-                                        )
-                                    }
-                                }
-                                
-                                Spacer(modifier = Modifier.height(16.dp))
-                                
-                                Text(
-                                    text = profileName,
-                                    style = MaterialTheme.typography.titleLarge,
-                                    fontWeight = FontWeight.Bold
-                                )
-                                Text(
-                                    text = user?.email ?: "",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                                
-                                Spacer(modifier = Modifier.height(12.dp))
-                                
-                                // Sync Pill
-                                Surface(
-                                    color = if (isSyncing) Color(0xFFEF6C00).copy(alpha = 0.1f) else Color(0xFF059669).copy(alpha = 0.1f),
-                                    shape = CircleShape,
-                                    border = BorderStroke(1.dp, if (isSyncing) Color(0xFFEF6C00).copy(alpha = 0.2f) else Color(0xFF059669).copy(alpha = 0.2f))
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
-                                        verticalAlignment = Alignment.CenterVertically
+                            // Midnight Navy Profile Header (Matches Budget & Home Headers)
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(NavyHeader)
+                                    .statusBarsPadding()
+                                    .padding(horizontal = 24.dp, vertical = 22.dp)
+                            ) {
+                                Column {
+                                    Surface(
+                                        modifier = Modifier.size(58.dp),
+                                        shape = CircleShape,
+                                        color = Color.White
                                     ) {
-                                        Icon(
-                                            imageVector = if (isSyncing) Lucide.RefreshCw else Lucide.Cloud,
-                                            contentDescription = null,
-                                            modifier = Modifier.size(14.dp),
-                                            tint = if (isSyncing) Color(0xFFEF6C00) else Color(0xFF059669)
-                                        )
-                                        Spacer(modifier = Modifier.width(6.dp))
-                                        Text(
-                                            text = if (isSyncing) "Syncing..." else "Synced",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            fontWeight = FontWeight.Bold,
-                                            color = if (isSyncing) Color(0xFFEF6C00) else Color(0xFF059669)
-                                        )
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Text(
+                                                text = initials,
+                                                style = MaterialTheme.typography.headlineSmall,
+                                                fontWeight = FontWeight.ExtraBold,
+                                                color = NavyHeader
+                                            )
+                                        }
+                                    }
+
+                                    Spacer(modifier = Modifier.height(14.dp))
+
+                                    Text(
+                                        text = profileName,
+                                        style = MaterialTheme.typography.titleLarge,
+                                        fontWeight = FontWeight.Bold,
+                                        color = Color.White
+                                    )
+                                    Text(
+                                        text = user?.email ?: "",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = NavyTextMuted
+                                    )
+
+                                    Spacer(modifier = Modifier.height(12.dp))
+
+                                    // Sync Pill
+                                    Surface(
+                                        color = if (isSyncing) Color(0xFFF59E0B).copy(alpha = 0.18f) else MintAccent.copy(alpha = 0.18f),
+                                        shape = CircleShape,
+                                        border = BorderStroke(1.dp, if (isSyncing) Color(0xFFF59E0B).copy(alpha = 0.4f) else MintAccent.copy(alpha = 0.4f))
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Icon(
+                                                imageVector = if (isSyncing) Lucide.RefreshCw else Lucide.Cloud,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(14.dp),
+                                                tint = if (isSyncing) Color(0xFFFBBF24) else MintAccent
+                                            )
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Text(
+                                                text = if (isSyncing) "Syncing..." else "Synced",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.Bold,
+                                                color = if (isSyncing) Color(0xFFFBBF24) else MintAccent
+                                            )
+                                        }
                                     }
                                 }
                             }
-                            
-                            Spacer(modifier = Modifier.height(24.dp))
-                            HorizontalDivider(modifier = Modifier.padding(horizontal = 24.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+
                             Spacer(modifier = Modifier.height(12.dp))
                             
                             // Navigation Items
@@ -406,7 +442,7 @@ fun AppNavigation(
                                 },
                                 modifier = Modifier.padding(NavigationDrawerItemDefaults.ItemPadding)
                             )
-                            Spacer(modifier = Modifier.height(16.dp))
+                            Spacer(modifier = Modifier.navigationBarsPadding().height(16.dp))
                         }
                     }
                 }
@@ -582,6 +618,8 @@ fun AppNavigation(
                                     themeMode = themeMode,
                                     onThemeModeChange = onThemeModeChange,
                                     pendingCaptureCount = pendingCapturedNotifications.size,
+                                    payeeRules = payeeRules,
+                                    onDeletePayeeRule = { rule -> viewModel.deletePayeeRule(rule) },
                                     onNavigateToReconcile = { currentScreen = Screen.RECONCILE },
                                     onInjectSampleCapture = { viewModel.injectSampleCapturedNotification() },
                                     onNavigateBack = { currentScreen = Screen.HOME },
@@ -793,12 +831,18 @@ fun AppNavigation(
                                     showTransactionEditSheet = true
                                 }
 
+                                val calendarBankSummary = remember(userProfile, transactions) {
+                                    BankReconciler.computeBalanceSummary(userProfile, transactions)
+                                }
+
                                 CalendarScreen(
                                     categoriesWithItems = categoriesWithItems,
                                     filteredTransactions = filteredTransactions,
                                     streams = streams,
                                     currentDate = currentDate,
                                     checkingBuffer = userProfile?.checkingBuffer ?: 0.0,
+                                    bankBalanceSummary = calendarBankSummary,
+                                    onOpenReconcile = { currentScreen = Screen.RECONCILE },
                                     onUpdateCheckingBuffer = { newBuffer ->
                                         viewModel.updateCheckingBuffer(newBuffer)
                                     },
@@ -839,8 +883,14 @@ fun AppNavigation(
                                     incomeStreams = streams,
                                     currentDate = currentDate,
                                     userProfile = userProfile,
+                                    payeeRules = payeeRules,
                                     pendingCaptures = pendingCapturedNotifications,
                                     onToggleCleared = { tx -> viewModel.toggleTransactionCleared(tx) },
+                                    onApproveTransaction = { tx -> viewModel.approveTransaction(tx) },
+                                    onApproveAllTransactions = { viewModel.approveAllTransactions() },
+                                    onLearnPayeeRule = { raw, clean, itemId, itemName, catName ->
+                                        viewModel.learnPayeeRule(raw, clean, itemId, itemName, catName)
+                                    },
                                     onOpenReconcile = { currentScreen = Screen.RECONCILE },
                                     onImportCsvRows = { rows, autoCreate -> viewModel.importCsvTransactions(rows, autoCreate) },
                                     onApproveCaptureQuick = { capture -> viewModel.approveCapturedNotification(capture) },
@@ -851,10 +901,7 @@ fun AppNavigation(
                                         editingTransaction = null
                                         showTransactionEditSheet = true
                                     },
-                                    onEditTransaction = { transaction ->
-                                        editingTransaction = transaction
-                                        showTransactionEditSheet = true
-                                    },
+                                    onEditTransaction = requestEditTransaction,
                                     onClearAllTransactions = { viewModel.clearAllTransactions() }
                                 )
                             }
@@ -879,13 +926,16 @@ fun AppNavigation(
                                     transactions = transactions,
                                     categoriesWithItems = categoriesWithItems,
                                     incomeStreams = streams,
+                                    payeeRules = payeeRules,
                                     pendingCaptures = pendingCapturedNotifications,
                                     onToggleCleared = { tx -> viewModel.toggleTransactionCleared(tx) },
                                     onSetAllCleared = { cleared -> viewModel.setAllOpenTransactionsCleared(cleared) },
-                                    onEditTransaction = { transaction ->
-                                        editingTransaction = transaction
-                                        showTransactionEditSheet = true
+                                    onApproveTransaction = { tx -> viewModel.approveTransaction(tx) },
+                                    onApproveAllTransactions = { viewModel.approveAllTransactions() },
+                                    onLearnPayeeRule = { raw, clean, itemId, itemName, catName ->
+                                        viewModel.learnPayeeRule(raw, clean, itemId, itemName, catName)
                                     },
+                                    onEditTransaction = requestEditTransaction,
                                     onReconcile = { actualBal, createAdj ->
                                         viewModel.reconcileAccount(actualBal, createAdj)
                                     },
@@ -1094,6 +1144,15 @@ fun AppNavigation(
                 categoriesWithItems = categoriesWithItems,
                 incomeStreams = streams,
                 allTransactions = transactions,
+                onCreateCategoryAndItem = { existingCategoryId, newCategoryName, itemName, plannedAmount, onCreated ->
+                    viewModel.createCategoryAndItemForTransaction(
+                        existingCategoryId = existingCategoryId,
+                        newCategoryName = newCategoryName,
+                        itemName = itemName,
+                        plannedAmount = plannedAmount,
+                        onCreated = onCreated
+                    )
+                },
                 onDismiss = { 
                     showTransactionEditSheet = false
                     editingTransaction = null
@@ -1108,7 +1167,8 @@ fun AppNavigation(
                         merchant = merchant,
                         note = note,
                         itemId = itemId,
-                        incomeStreamId = incomeStreamId
+                        incomeStreamId = incomeStreamId,
+                        approved = true
                     ) ?: BudgetTransaction(
                         id = UUID.randomUUID().toString(),
                         userId = user?.uid ?: "",
@@ -1119,9 +1179,24 @@ fun AppNavigation(
                         merchant = merchant,
                         note = note,
                         itemId = itemId,
-                        incomeStreamId = incomeStreamId
+                        incomeStreamId = incomeStreamId,
+                        approved = true
                     )
                     viewModel.saveTransaction(transaction)
+                    if (type == TransactionType.EXPENSE && merchant.isNotBlank() && itemId != null) {
+                        val catAndItem = categoriesWithItems.firstNotNullOfOrNull { cwi ->
+                            cwi.items.firstOrNull { it.id == itemId }?.let { cwi.category.name to it.name }
+                        }
+                        if (catAndItem != null) {
+                            viewModel.learnPayeeRule(
+                                rawMerchant = merchant,
+                                cleanPayeeName = merchant,
+                                itemId = itemId,
+                                itemName = catAndItem.second,
+                                categoryName = catAndItem.first
+                            )
+                        }
+                    }
                     pendingApprovalCaptureId?.let { captureId ->
                         viewModel.markCapturedNotificationApproved(captureId)
                     }
@@ -1133,6 +1208,36 @@ fun AppNavigation(
                     editingTransaction?.let { viewModel.deleteTransaction(it) }
                     showTransactionEditSheet = false
                     editingTransaction = null
+                }
+            )
+        }
+
+        // YNAB-style Guardrail before editing or deleting a locked (RECONCILED) transaction
+        reconciledEditWarningTarget?.let { lockedTx ->
+            AlertDialog(
+                onDismissRequest = { reconciledEditWarningTarget = null },
+                title = { Text("Edit Reconciled Transaction?", fontWeight = FontWeight.Bold) },
+                text = {
+                    Text(
+                        "This transaction (${lockedTx.merchant.ifBlank { "Entry" }} • $${"%,.2f".format(lockedTx.amount)}) is already reconciled (🔒). Editing its amount or deleting it may alter your reconciled bank balance."
+                    )
+                },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            editingTransaction = lockedTx
+                            showTransactionEditSheet = true
+                            reconciledEditWarningTarget = null
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
+                    ) {
+                        Text("Edit Anyway")
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { reconciledEditWarningTarget = null }) {
+                        Text("Cancel")
+                    }
                 }
             )
         }

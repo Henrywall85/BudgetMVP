@@ -15,31 +15,43 @@ import org.junit.Test
 class ReconciliationAndImportTest {
 
     @Test
-    fun reconcileSummary_ignoresReconciledTxAndSeparatesClearedVsUncleared() {
+    fun reconcileSummary_pureSingleLedgerMathAndSmartUnclearedDetection() {
         val profile = UserProfile(
             userId = "u1",
-            reconciledBalance = 2000.0,
             reconciledAt = "2026-12-01"
         )
         val txs = listOf(
-            // Already baked into reconciledBalance — must NOT be counted again
+            // Starting balance (+2500) + locked expense (-500) = 2000 reconciled
+            BudgetTransaction(type = TransactionType.INCOME, amount = 2500.0, reconcileStatus = ReconcileStatus.RECONCILED, source = com.henry.budgetmvp.data.TransactionSource.STARTING_BALANCE),
             BudgetTransaction(type = TransactionType.EXPENSE, amount = 500.0, reconcileStatus = ReconcileStatus.RECONCILED),
-            // Cleared since last checkpoint (+1000 - 150 = +850)
+            // Cleared since last reconcile (+1000 - 150 = +850) -> clearedBalance = 2850
             BudgetTransaction(type = TransactionType.INCOME, amount = 1000.0, reconcileStatus = ReconcileStatus.CLEARED),
             BudgetTransaction(type = TransactionType.EXPENSE, amount = 150.0, reconcileStatus = ReconcileStatus.CLEARED),
-            // Uncleared pending (-45)
-            BudgetTransaction(type = TransactionType.EXPENSE, amount = 45.0, reconcileStatus = ReconcileStatus.UNCLEARED)
+            // Uncleared pending (-45) -> workingBalance = 2805
+            BudgetTransaction(type = TransactionType.EXPENSE, amount = 45.0, reconcileStatus = ReconcileStatus.UNCLEARED, approved = false)
         )
 
         val summary = BankReconciler.computeBalanceSummary(profile, txs)
         assertTrue(summary.hasEverReconciled)
+        assertTrue(summary.hasStartingBalance)
+        assertEquals(2000.0, summary.reconciledBalance, 0.001)
         assertEquals(2850.0, summary.clearedBalance, 0.001)
         assertEquals(2805.0, summary.workingBalance, 0.001)
         assertEquals(2, summary.clearedCount)
         assertEquals(1, summary.unclearedCount)
-        assertEquals(1, summary.reconciledCount)
-        assertTrue(BankReconciler.isBalanced(BankReconciler.computeDifference(2850.0, summary.clearedBalance)))
-        assertEquals(-25.0, BankReconciler.computeDifference(2825.0, summary.clearedBalance), 0.001)
+        assertEquals(2, summary.reconciledCount)
+        assertEquals(1, summary.unapprovedCount)
+
+        // Smart YNAB-style mismatch verdicts:
+        assertEquals(ReconcileMatchVerdict.MATCHES_CLEARED, BankReconciler.classifyDiscrepancy(2850.0, summary))
+        assertEquals(ReconcileMatchVerdict.DIFFERS_BY_UNCLEARED, BankReconciler.classifyDiscrepancy(2805.0, summary))
+        assertEquals(ReconcileMatchVerdict.NEEDS_ADJUSTMENT, BankReconciler.classifyDiscrepancy(2825.0, summary))
+
+        // Proof: locking CLEARED -> RECONCILED changes clearedBalance by EXACTLY $0.00!
+        val lockedTxs = txs.map { if (it.reconcileStatus == ReconcileStatus.CLEARED) it.copy(reconcileStatus = ReconcileStatus.RECONCILED) else it }
+        val lockedSummary = BankReconciler.computeBalanceSummary(profile, lockedTxs)
+        assertEquals(2850.0, lockedSummary.clearedBalance, 0.001)
+        assertEquals(2805.0, lockedSummary.workingBalance, 0.001)
     }
 
     @Test
@@ -51,7 +63,13 @@ class ReconciliationAndImportTest {
         """.trimIndent()
 
         val existing = listOf(
-            BudgetTransaction(date = "2026-12-05", amount = 6.45, type = TransactionType.EXPENSE, merchant = "Tim Hortons")
+            BudgetTransaction(
+                date = "2026-12-05",
+                amount = 6.45,
+                type = TransactionType.EXPENSE,
+                merchant = "Tim Hortons",
+                reconcileStatus = ReconcileStatus.CLEARED
+            )
         )
         val items = listOf(
             EnvelopeItem(id = "env_hydro", name = "Hydro")
@@ -137,7 +155,13 @@ class ReconciliationAndImportTest {
         """.trimIndent()
 
         val existing = listOf(
-            BudgetTransaction(date = "2026-11-05", amount = 6.45, type = TransactionType.EXPENSE, merchant = "Tim Hortons")
+            BudgetTransaction(
+                date = "2026-11-05",
+                amount = 6.45,
+                type = TransactionType.EXPENSE,
+                merchant = "Tim Hortons",
+                reconcileStatus = ReconcileStatus.CLEARED
+            )
         )
         val items = listOf(
             EnvelopeItem(id = "env_hydro", name = "Hydro")
@@ -245,5 +269,85 @@ class ReconciliationAndImportTest {
         val unknown = MerchantCategorizer.suggestPlacement("JANE DOE E-TRANSFER", emptyMap(), emptyList())
         assertEquals("Other", unknown.suggestedCategoryName)
         assertEquals("Miscellaneous", unknown.suggestedItemName)
+    }
+
+    @Test
+    fun statementMatcher_matchesManualEntryWithin10DaysAndApplies3DayCutoff() {
+        val existingManual = BudgetTransaction(
+            id = "tx_manual_coffee",
+            date = "2026-12-02",
+            amount = 8.50,
+            type = TransactionType.EXPENSE,
+            merchant = "Local Cafe",
+            itemId = "env_coffee",
+            reconcileStatus = ReconcileStatus.UNCLEARED
+        )
+
+        val csv = """
+            Date,Description,Amount
+            2026-12-06,"LOCAL CAFE POS #99",-8.50
+            2026-11-28,"OLD STORE",-12.00
+        """.trimIndent()
+
+        // Last reconciled 2026-12-04 -> 3-day cutoff is 2026-12-01 (so Nov 28 is before cutoff!)
+        val result = CsvStatementParser.parseCsv(
+            csvContent = csv,
+            existingTransactions = listOf(existingManual),
+            lastReconciledAt = "2026-12-04"
+        )
+
+        val cafeRow = result.rows.first { it.merchant.contains("LOCAL CAFE") }
+        assertEquals("tx_manual_coffee", cafeRow.matchedTransactionId)
+        assertEquals("env_coffee", cafeRow.suggestedItemId)
+        assertFalse(cafeRow.isProbableDuplicate)
+        assertFalse(cafeRow.isBeforeReconciledCutoff)
+
+        val oldRow = result.rows.first { it.merchant.contains("OLD STORE") }
+        assertTrue(oldRow.isBeforeReconciledCutoff)
+    }
+
+    @Test
+    fun payeeRule_renamesMerchantAndMatchesEnvelopeAcrossMonths() {
+        val rule = com.henry.budgetmvp.data.PayeeRule(
+            matchText = "corner bistro",
+            matchOperator = "CONTAINS",
+            cleanPayeeName = "Corner Bistro",
+            defaultItemId = "old_nov_item_id",
+            defaultItemName = "Dining Out",
+            defaultCategoryName = "Food"
+        )
+        val decItems = listOf(
+            EnvelopeItem(id = "new_dec_dining_id", name = "Dining Out")
+        )
+
+        val placement = MerchantCategorizer.suggestPlacement(
+            merchant = "SQ *CORNER BISTRO #12 TORONTO",
+            historyMap = emptyMap(),
+            fallbackItems = decItems,
+            payeeRules = listOf(rule)
+        )
+        assertEquals("Corner Bistro", placement.cleanPayeeName)
+        assertEquals("new_dec_dining_id", placement.existingItemId)
+    }
+
+    @Test
+    fun irregularIncome_hasNoFixedPaydaysAndUnlocksLoggedInvoicesInBudget() {
+        val ym = java.time.YearMonth.of(2026, 12)
+        val asBilledStream = com.henry.budgetmvp.data.IncomeStream(
+            id = "inc_contract",
+            sourceName = "Contract Billing",
+            monthlyAmount = 0.0,
+            payScheduleType = "IRREGULAR",
+            anchorDate = "",
+            payDays = ""
+        )
+        assertTrue(calculatePayDaysForMonth("IRREGULAR", "", "", ym).isEmpty())
+        assertEquals(0.0, asBilledStream.getMonthlyGoalForMonth(ym), 0.001)
+        assertEquals(1850.0, asBilledStream.getEffectiveMonthlyIncome(ym, receivedForStream = 1850.0), 0.001)
+
+        val estimatedStream = asBilledStream.copy(monthlyAmount = 2000.0)
+        assertEquals(2000.0, estimatedStream.getMonthlyGoalForMonth(ym), 0.001)
+        assertEquals(2000.0, estimatedStream.getEffectiveMonthlyIncome(ym, receivedForStream = 1200.0), 0.001)
+        assertEquals(2750.0, estimatedStream.getEffectiveMonthlyIncome(ym, receivedForStream = 2750.0), 0.001)
     }
 }

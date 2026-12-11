@@ -181,6 +181,27 @@ class FirestoreSyncManager(private val db: FirebaseFirestore) {
         db.collection("transactions").document(id).delete().await()
     }
 
+    // --- Payee Rules ---
+    suspend fun savePayeeRule(rule: PayeeRule) {
+        db.collection("payeeRules").document(rule.id).set(rule).await()
+    }
+
+    suspend fun deletePayeeRule(id: String) {
+        db.collection("payeeRules").document(id).delete().await()
+    }
+
+    suspend fun fetchPayeeRules(householdId: String): List<PayeeRule> {
+        return try {
+            db.collection("payeeRules")
+                .whereEqualTo("householdId", householdId)
+                .get()
+                .await()
+                .toObjects(PayeeRule::class.java)
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
     suspend fun clearHouseholdData(householdId: String, userId: String = "") {
         val collections = listOf("incomeStreams", "categories", "envelopeItems", "transactions")
         

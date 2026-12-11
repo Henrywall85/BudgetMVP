@@ -4,6 +4,7 @@ import com.henry.budgetmvp.data.BudgetTransaction
 import com.henry.budgetmvp.data.CategoryWithItems
 import com.henry.budgetmvp.data.EnvelopeItem
 import com.henry.budgetmvp.data.IncomeStream
+import com.henry.budgetmvp.data.PayeeRule
 import com.henry.budgetmvp.data.TransactionType
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
@@ -22,7 +23,11 @@ data class ParsedCsvTransaction(
     val suggestedItemId: String? = null,
     val suggestedIncomeStreamId: String? = null,
     val suggestedCategoryName: String? = null,
-    val suggestedItemName: String? = null
+    val suggestedItemName: String? = null,
+    val rawBankMerchant: String = "",
+    val matchedTransactionId: String? = null,
+    val matchedTransactionLabel: String? = null,
+    val isBeforeReconciledCutoff: Boolean = false
 )
 
 data class CsvParseResult(
@@ -55,7 +60,9 @@ object CsvStatementParser {
         existingTransactions: List<BudgetTransaction> = emptyList(),
         envelopeItems: List<EnvelopeItem> = emptyList(),
         categoriesWithItems: List<CategoryWithItems> = emptyList(),
-        incomeStreams: List<IncomeStream> = emptyList()
+        incomeStreams: List<IncomeStream> = emptyList(),
+        payeeRules: List<PayeeRule> = emptyList(),
+        lastReconciledAt: String = ""
     ): CsvParseResult {
         val rawLines = csvContent
             .replace("\uFEFF", "") // Strip UTF-8 BOM
@@ -161,38 +168,46 @@ object CsvStatementParser {
             }
 
             val (amount, type) = amountAndType
-            val isDup = isDuplicateTransaction(isoDate, amount, type, existingTransactions)
             val placement = if (type == TransactionType.EXPENSE) {
                 MerchantCategorizer.suggestPlacement(
                     merchant = merchant,
                     historyMap = merchantToItemHistory,
                     categoriesWithItems = categoriesWithItems,
-                    fallbackItems = envelopeItems
+                    fallbackItems = envelopeItems,
+                    payeeRules = payeeRules
                 )
             } else null
+            val cleanMerchant = placement?.cleanPayeeName ?: merchant
             val suggestedStream = if (type == TransactionType.INCOME) {
-                MerchantCategorizer.suggestIncomeStreamId(merchant, incomeStreams)
+                MerchantCategorizer.suggestIncomeStreamId(cleanMerchant, incomeStreams)
             } else null
 
             parsed.add(
                 ParsedCsvTransaction(
                     rowIndex = idx,
                     date = isoDate,
-                    merchant = merchant,
+                    merchant = cleanMerchant,
                     amount = amount,
                     type = type,
                     note = "Imported via CSV",
-                    isProbableDuplicate = isDup,
+                    isProbableDuplicate = false,
                     suggestedItemId = placement?.existingItemId,
                     suggestedIncomeStreamId = suggestedStream,
                     suggestedCategoryName = placement?.suggestedCategoryName,
-                    suggestedItemName = placement?.suggestedItemName
+                    suggestedItemName = placement?.suggestedItemName,
+                    rawBankMerchant = merchant
                 )
             )
         }
 
-        return CsvParseResult(
+        val annotated = StatementMatcher.annotateRows(
             rows = parsed.sortedByDescending { it.date },
+            existingTransactions = existingTransactions,
+            lastReconciledAt = lastReconciledAt
+        )
+
+        return CsvParseResult(
+            rows = annotated,
             skippedRows = skipped,
             detectedFormat = formatDesc
         )

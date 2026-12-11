@@ -4,12 +4,14 @@ import com.henry.budgetmvp.data.BudgetTransaction
 import com.henry.budgetmvp.data.CategoryWithItems
 import com.henry.budgetmvp.data.EnvelopeItem
 import com.henry.budgetmvp.data.IncomeStream
+import com.henry.budgetmvp.data.PayeeRule
 import com.henry.budgetmvp.data.TransactionType
 import java.util.Locale
 
 /**
  * Matches bank statement / notification merchant descriptions to the user's actual budget envelopes
  * and income streams using:
+ * 0. Saved PayeeRules (renames raw bank text + maps envelope across months)
  * 1. Prior transaction history (highest confidence)
  * 2. Direct token match against user's EnvelopeItem names
  * 3. Built-in Canadian & US merchant keyword rules mapped to the user's envelope/category names
@@ -17,7 +19,8 @@ import java.util.Locale
 data class SuggestedPlacement(
     val existingItemId: String? = null,
     val suggestedCategoryName: String? = null,
-    val suggestedItemName: String? = null
+    val suggestedItemName: String? = null,
+    val cleanPayeeName: String? = null
 )
 
 object MerchantCategorizer {
@@ -278,12 +281,65 @@ object MerchantCategorizer {
         return null
     }
 
+    fun matchPayeeRule(
+        merchant: String,
+        payeeRules: List<PayeeRule>
+    ): PayeeRule? {
+        if (payeeRules.isEmpty()) return null
+        val normMerchant = normalize(merchant)
+        if (normMerchant.isBlank()) return null
+
+        // Priority 1: Exact IS rules (matches YNAB PayeeRenameConditionOperator.Is)
+        payeeRules.firstOrNull { rule ->
+            rule.matchOperator.equals("IS", ignoreCase = true) &&
+                rule.matchText.isNotBlank() &&
+                normMerchant == normalize(rule.matchText)
+        }?.let { return it }
+
+        // Priority 2: CONTAINS rules (longest match first for specificity)
+        return payeeRules
+            .filter { rule ->
+                rule.matchText.isNotBlank() && normMerchant.contains(normalize(rule.matchText))
+            }
+            .maxByOrNull { it.matchText.length }
+    }
+
     fun suggestPlacement(
         merchant: String,
         historyMap: Map<String, String?>,
         categoriesWithItems: List<CategoryWithItems> = emptyList(),
-        fallbackItems: List<EnvelopeItem> = emptyList()
+        fallbackItems: List<EnvelopeItem> = emptyList(),
+        payeeRules: List<PayeeRule> = emptyList()
     ): SuggestedPlacement {
+        // 0. Saved PayeeRule (highest priority: renames ugly bank text + resolves envelope across months!)
+        val matchedPayeeRule = matchPayeeRule(merchant, payeeRules)
+        if (matchedPayeeRule != null) {
+            val allItems = if (categoriesWithItems.isNotEmpty()) {
+                categoriesWithItems.flatMap { it.items }
+            } else {
+                fallbackItems
+            }
+            val resolvedId = matchedPayeeRule.defaultItemId?.takeIf { id -> allItems.any { it.id == id } }
+                ?: matchedPayeeRule.defaultItemName.takeIf { it.isNotBlank() }?.let { targetName ->
+                    allItems.firstOrNull { it.name.trim().equals(targetName.trim(), ignoreCase = true) }?.id
+                }
+            val cleanName = matchedPayeeRule.cleanPayeeName.takeIf { it.isNotBlank() }
+            if (resolvedId != null) {
+                return SuggestedPlacement(
+                    existingItemId = resolvedId,
+                    cleanPayeeName = cleanName
+                )
+            }
+            if (matchedPayeeRule.defaultItemName.isNotBlank()) {
+                return SuggestedPlacement(
+                    existingItemId = null,
+                    suggestedCategoryName = matchedPayeeRule.defaultCategoryName.ifBlank { "Other" },
+                    suggestedItemName = matchedPayeeRule.defaultItemName,
+                    cleanPayeeName = cleanName
+                )
+            }
+        }
+
         val existingId = suggestEnvelopeItemId(
             merchant = merchant,
             historyMap = historyMap,
@@ -291,7 +347,10 @@ object MerchantCategorizer {
             fallbackItems = fallbackItems
         )
         if (existingId != null) {
-            return SuggestedPlacement(existingItemId = existingId)
+            return SuggestedPlacement(
+                existingItemId = existingId,
+                cleanPayeeName = matchedPayeeRule?.cleanPayeeName?.takeIf { it.isNotBlank() }
+            )
         }
 
         val normMerchant = normalize(merchant)
@@ -302,15 +361,31 @@ object MerchantCategorizer {
             SuggestedPlacement(
                 existingItemId = null,
                 suggestedCategoryName = matchedRule.defaultCategoryName,
-                suggestedItemName = matchedRule.defaultItemName
+                suggestedItemName = matchedRule.defaultItemName,
+                cleanPayeeName = matchedPayeeRule?.cleanPayeeName?.takeIf { it.isNotBlank() }
             )
         } else {
             SuggestedPlacement(
                 existingItemId = null,
                 suggestedCategoryName = "Other",
-                suggestedItemName = "Miscellaneous"
+                suggestedItemName = "Miscellaneous",
+                cleanPayeeName = matchedPayeeRule?.cleanPayeeName?.takeIf { it.isNotBlank() }
             )
         }
+    }
+
+    /**
+     * Derives a concise, reusable match keyword from an ugly bank description
+     * (e.g. "TIM HORTONS #4421 TORONTO ON" -> "tim hortons").
+     */
+    fun deriveMatchKeyword(rawMerchant: String): String {
+        val cleaned = normalize(rawMerchant)
+            .replace(Regex("""#\d+"""), " ")
+            .replace(Regex("""\b\d{3,}\b"""), " ")
+            .replace(Regex("""\s+"""), " ")
+            .trim()
+        val words = cleaned.split(" ").filter { it.length >= 2 }
+        return words.take(2).joinToString(" ").ifBlank { cleaned.take(24) }
     }
 
     fun suggestIncomeStreamId(

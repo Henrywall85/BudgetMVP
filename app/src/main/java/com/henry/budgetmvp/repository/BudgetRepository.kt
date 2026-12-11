@@ -298,6 +298,7 @@ class BudgetRepository @Inject constructor(
     data class StatementImportOutcome(
         val syncResult: SyncResult,
         val importedCount: Int,
+        val matchedCount: Int,
         val createdCategoriesCount: Int,
         val createdItemsCount: Int,
         val createdIncomeCount: Int
@@ -310,13 +311,17 @@ class BudgetRepository @Inject constructor(
         autoCreateMissing: Boolean
     ): StatementImportOutcome {
         if (rows.isEmpty()) {
-            return StatementImportOutcome(SyncResult.Synced, 0, 0, 0, 0)
+            return StatementImportOutcome(SyncResult.Synced, 0, 0, 0, 0, 0)
         }
 
         var createdCategories = 0
         var createdItems = 0
         var createdIncome = 0
+        var matchedCount = 0
+        var newImportedCount = 0
         val transactionsToSave = mutableListOf<BudgetTransaction>()
+
+        val existingTxById = dao.getTransactionsSync(householdId).associateBy { it.id }
 
         val rowsByMonth = rows.groupBy { row ->
             if (row.date.length >= 7) row.date.substring(0, 7)
@@ -338,12 +343,14 @@ class BudgetRepository @Inject constructor(
             // Pre-compute sums per auto-created (categoryName, itemName) so newly created envelopes start with sensible planned targets
             val autoCreateTargets = mutableMapOf<Pair<String, String>, Double>()
             if (autoCreateMissing) {
-                monthRows.filter { it.type == TransactionType.EXPENSE && it.suggestedItemId == null }.forEach { row ->
-                    val catName = row.suggestedCategoryName?.takeIf { it.isNotBlank() } ?: "Other"
-                    val itemName = row.suggestedItemName?.takeIf { it.isNotBlank() } ?: "Miscellaneous"
-                    val key = catName.trim().lowercase() to itemName.trim().lowercase()
-                    autoCreateTargets[key] = (autoCreateTargets[key] ?: 0.0) + row.amount
-                }
+                monthRows
+                    .filter { it.matchedTransactionId == null && it.type == TransactionType.EXPENSE && it.suggestedItemId == null }
+                    .forEach { row ->
+                        val catName = row.suggestedCategoryName?.takeIf { it.isNotBlank() } ?: "Other"
+                        val itemName = row.suggestedItemName?.takeIf { it.isNotBlank() } ?: "Miscellaneous"
+                        val key = catName.trim().lowercase() to itemName.trim().lowercase()
+                        autoCreateTargets[key] = (autoCreateTargets[key] ?: 0.0) + row.amount
+                    }
             }
 
             // Auto-create an IncomeStream if this month has imported deposits and zero income streams
@@ -367,6 +374,26 @@ class BudgetRepository @Inject constructor(
             }
 
             for (row in monthRows) {
+                // YNAB-style 10-day merge: if this row matched an existing manual/uncleared transaction,
+                // preserve the user's category & note and upgrade it to CLEARED + unapproved for quick review!
+                val matchedExisting = row.matchedTransactionId?.let { existingTxById[it] }
+                if (matchedExisting != null) {
+                    val bankLabel = row.rawBankMerchant.ifBlank { row.merchant }
+                    val merged = matchedExisting.copy(
+                        reconcileStatus = if (matchedExisting.reconcileStatus == ReconcileStatus.RECONCILED) {
+                            ReconcileStatus.RECONCILED
+                        } else {
+                            ReconcileStatus.CLEARED
+                        },
+                        itemId = matchedExisting.itemId ?: row.suggestedItemId,
+                        approved = false,
+                        matchedNote = "Matched bank import: $bankLabel"
+                    )
+                    transactionsToSave.add(merged)
+                    matchedCount++
+                    continue
+                }
+
                 val isPdf = row.note.contains("PDF", ignoreCase = true)
                 var finalItemId: String? = null
                 var finalStreamId: String? = null
@@ -439,20 +466,70 @@ class BudgetRepository @Inject constructor(
                         itemId = finalItemId,
                         incomeStreamId = finalStreamId,
                         reconcileStatus = ReconcileStatus.CLEARED,
-                        source = if (isPdf) TransactionSource.PDF_IMPORT else TransactionSource.CSV_IMPORT
+                        source = if (isPdf) TransactionSource.PDF_IMPORT else TransactionSource.CSV_IMPORT,
+                        approved = false
                     )
                 )
+                newImportedCount++
             }
         }
 
         val syncResult = saveTransactionsBatch(transactionsToSave)
         return StatementImportOutcome(
             syncResult = syncResult,
-            importedCount = transactionsToSave.size,
+            importedCount = newImportedCount,
+            matchedCount = matchedCount,
             createdCategoriesCount = createdCategories,
             createdItemsCount = createdItems,
             createdIncomeCount = createdIncome
         )
+    }
+
+    // --- Saved Payee Renaming & Auto-Categorization Rules ---
+    fun getPayeeRules(householdId: String): Flow<List<PayeeRule>> {
+        return dao.getPayeeRules(householdId)
+    }
+
+    suspend fun getPayeeRulesSync(householdId: String): List<PayeeRule> {
+        return dao.getPayeeRulesSync(householdId)
+    }
+
+    suspend fun savePayeeRule(rule: PayeeRule): SyncResult {
+        return try {
+            dao.upsertPayeeRule(rule)
+            if (!NetworkChecker.isNetworkAvailable(context)) return SyncResult.LocalOnly
+            try {
+                firestore.savePayeeRule(rule)
+                SyncResult.Synced
+            } catch (ignored: Exception) {
+                SyncResult.LocalOnly
+            }
+        } catch (e: Exception) {
+            SyncResult.Error(e.localizedMessage ?: "Local database error")
+        }
+    }
+
+    suspend fun deletePayeeRule(rule: PayeeRule): SyncResult {
+        return try {
+            dao.deletePayeeRule(rule)
+            if (!NetworkChecker.isNetworkAvailable(context)) return SyncResult.LocalOnly
+            try {
+                firestore.deletePayeeRule(rule.id)
+                SyncResult.Synced
+            } catch (ignored: Exception) {
+                SyncResult.LocalOnly
+            }
+        } catch (e: Exception) {
+            SyncResult.Error(e.localizedMessage ?: "Local database error")
+        }
+    }
+
+    suspend fun syncPayeeRulesFromCloud(householdId: String) {
+        if (!NetworkChecker.isNetworkAvailable(context)) return
+        try {
+            val cloudRules = firestore.fetchPayeeRules(householdId)
+            cloudRules.forEach { dao.upsertPayeeRule(it) }
+        } catch (_: Exception) {}
     }
 
     // --- Captured Bank Notifications (Local Inbox) ---

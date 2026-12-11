@@ -79,6 +79,19 @@ interface BudgetDao {
     @Query("DELETE FROM captured_notification_table WHERE status != 'PENDING'")
     suspend fun purgeHandledCapturedNotifications()
 
+    // --- Saved Payee Renaming & Auto-Categorization Rules ---
+    @Query("SELECT * FROM payee_rule_table WHERE householdId = :householdId ORDER BY cleanPayeeName ASC")
+    fun getPayeeRules(householdId: String): Flow<List<PayeeRule>>
+
+    @Query("SELECT * FROM payee_rule_table WHERE householdId = :householdId")
+    suspend fun getPayeeRulesSync(householdId: String): List<PayeeRule>
+
+    @Upsert
+    suspend fun upsertPayeeRule(rule: PayeeRule)
+
+    @Delete
+    suspend fun deletePayeeRule(rule: PayeeRule)
+
     @Query("SELECT * FROM multi_income_table")
     suspend fun getAllLocalIncomeStreamsRaw(): List<IncomeStream>
 
@@ -228,9 +241,10 @@ interface BudgetDao {
         EnvelopeItem::class,
         BudgetTransaction::class,
         UserProfile::class,
-        CapturedNotification::class
+        CapturedNotification::class,
+        PayeeRule::class
     ],
-    version = 28,
+    version = 29,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -274,6 +288,28 @@ abstract class AppDatabase : RoomDatabase() {
                         capturedAtMillis INTEGER NOT NULL,
                         status TEXT NOT NULL,
                         dedupeKey TEXT NOT NULL
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
+        val MIGRATION_28_29 = object : androidx.room.migration.Migration(28, 29) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE transaction_table ADD COLUMN approved INTEGER NOT NULL DEFAULT 1")
+                db.execSQL("ALTER TABLE transaction_table ADD COLUMN matchedNote TEXT NOT NULL DEFAULT ''")
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS payee_rule_table (
+                        id TEXT NOT NULL PRIMARY KEY,
+                        userId TEXT NOT NULL,
+                        householdId TEXT NOT NULL,
+                        matchText TEXT NOT NULL,
+                        matchOperator TEXT NOT NULL,
+                        cleanPayeeName TEXT NOT NULL,
+                        defaultItemId TEXT DEFAULT NULL,
+                        defaultItemName TEXT NOT NULL,
+                        defaultCategoryName TEXT NOT NULL
                     )
                     """.trimIndent()
                 )

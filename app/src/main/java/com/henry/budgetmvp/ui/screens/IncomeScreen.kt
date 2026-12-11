@@ -29,9 +29,11 @@ import androidx.compose.ui.unit.sp
 import com.composables.icons.lucide.*
 import com.henry.budgetmvp.data.BudgetTransaction
 import com.henry.budgetmvp.data.IncomeStream
+import com.henry.budgetmvp.data.TransactionSource
 import com.henry.budgetmvp.data.TransactionType
 import com.henry.budgetmvp.ui.theme.*
 import com.henry.budgetmvp.util.calculatePayDaysForMonth
+import com.henry.budgetmvp.util.getEffectiveMonthlyIncome
 import com.henry.budgetmvp.util.getMonthlyGoalForMonth
 import com.henry.budgetmvp.util.getPayDaysCountForMonth
 import java.time.LocalDate
@@ -54,18 +56,27 @@ fun IncomeScreen(
     val monthLabel = remember(currentDate) {
         currentDate.format(DateTimeFormatter.ofPattern("MMMM yyyy")).uppercase()
     }
-    val totalPlannedIncome = remember(streams, yearMonth) {
-        streams.sumOf { it.getMonthlyGoalForMonth(yearMonth) }
-    }
     val receivedByStream = remember(filteredTransactions) {
         filteredTransactions.asSequence()
-            .filter { it.type == TransactionType.INCOME && it.incomeStreamId != null }
+            .filter {
+                it.type == TransactionType.INCOME &&
+                    !TransactionSource.isBalanceOnly(it) &&
+                    it.incomeStreamId != null
+            }
             .groupBy { it.incomeStreamId!! }
             .mapValues { (_, txs) -> txs.sumOf { it.amount } }
     }
+    val totalPlannedIncome = remember(streams, yearMonth, receivedByStream) {
+        streams.sumOf { stream ->
+            stream.getEffectiveMonthlyIncome(
+                yearMonth = yearMonth,
+                receivedForStream = receivedByStream[stream.id] ?: 0.0
+            )
+        }
+    }
     val totalReceivedIncome = remember(filteredTransactions) {
         filteredTransactions.asSequence()
-            .filter { it.type == TransactionType.INCOME }
+            .filter { it.type == TransactionType.INCOME && !TransactionSource.isBalanceOnly(it) }
             .sumOf { it.amount }
     }
     val receivedRatio = if (totalPlannedIncome > 0) {
@@ -378,30 +389,41 @@ private fun NavyIncomeStreamCard(
     onClick: () -> Unit
 ) {
     val yearMonth = remember(currentDate) { YearMonth.from(currentDate) }
+    val isIrregular = stream.payScheduleType == "IRREGULAR"
     val monthlyGoal = remember(stream, yearMonth) { stream.getMonthlyGoalForMonth(yearMonth) }
     val payDaysCount = remember(stream, yearMonth) { stream.getPayDaysCountForMonth(yearMonth) }
-    val progress = if (monthlyGoal > 0) (receivedAmount / monthlyGoal).toFloat().coerceIn(0f, 1f) else 0f
-    val percentReceived = if (monthlyGoal > 0) ((receivedAmount / monthlyGoal) * 100).toInt() else 0
+    val hasFixedGoal = monthlyGoal > 0.0
+    val progress = when {
+        hasFixedGoal -> (receivedAmount / monthlyGoal).toFloat().coerceIn(0f, 1f)
+        isIrregular && receivedAmount > 0.0 -> 1f
+        else -> 0f
+    }
+    val percentReceived = if (hasFixedGoal) ((receivedAmount / monthlyGoal) * 100).toInt() else 0
 
     val scheduleSubtitle = remember(stream, currentDate, payDaysCount) {
         val scheduleLabel = when (stream.payScheduleType) {
             "WEEKLY" -> "Weekly ($payDaysCount paydays)"
             "BI_WEEKLY" -> "Bi-weekly ($payDaysCount paydays)"
-            "SEMI_MONTHLY" -> "Semi-monthly"
+            "TWICE_MONTHLY", "SEMI_MONTHLY" -> "Twice monthly"
             "MONTHLY" -> "Monthly"
-            else -> "Irregular"
+            "IRREGULAR" -> "Irregular • As billed"
+            else -> "Custom schedule"
         }
-        val days = try {
-            calculatePayDaysForMonth(stream.payScheduleType, stream.anchorDate, stream.payDays, yearMonth)
-        } catch (e: Exception) {
-            emptyList()
-        }
-        if (days.isNotEmpty()) {
-            val nextDay = days.firstOrNull { it >= currentDate.dayOfMonth } ?: days.first()
-            val nextDate = yearMonth.atDay(nextDay).format(DateTimeFormatter.ofPattern("MMM d"))
-            "$scheduleLabel • Next $nextDate"
-        } else {
+        if (stream.payScheduleType == "IRREGULAR") {
             scheduleLabel
+        } else {
+            val days = try {
+                calculatePayDaysForMonth(stream.payScheduleType, stream.anchorDate, stream.payDays, yearMonth)
+            } catch (e: Exception) {
+                emptyList()
+            }
+            if (days.isNotEmpty()) {
+                val nextDay = days.firstOrNull { it >= currentDate.dayOfMonth } ?: days.first()
+                val nextDate = yearMonth.atDay(nextDay).format(DateTimeFormatter.ofPattern("MMM d"))
+                "$scheduleLabel • Next $nextDate"
+            } else {
+                scheduleLabel
+            }
         }
     }
 
@@ -450,14 +472,14 @@ private fun NavyIncomeStreamCard(
                             )
                             Spacer(modifier = Modifier.width(8.dp))
                             Surface(
-                                color = MintAccent,
+                                color = if (isIrregular && !hasFixedGoal) MintAccent.copy(alpha = 0.18f) else MintAccent,
                                 shape = RoundedCornerShape(50)
                             ) {
                                 Text(
-                                    text = "$percentReceived%",
+                                    text = if (isIrregular && !hasFixedGoal) "Variable" else "$percentReceived%",
                                     style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
                                     fontWeight = FontWeight.ExtraBold,
-                                    color = MintOnAccent,
+                                    color = if (isIrregular && !hasFixedGoal) MintAccent else MintOnAccent,
                                     modifier = Modifier.padding(horizontal = 7.dp, vertical = 1.dp)
                                 )
                             }
@@ -477,13 +499,21 @@ private fun NavyIncomeStreamCard(
 
                 Column(horizontalAlignment = Alignment.End) {
                     Text(
-                        text = "$${"%,.2f".format(monthlyGoal)}",
+                        text = if (isIrregular && !hasFixedGoal) {
+                            "$${"%,.2f".format(receivedAmount)}"
+                        } else {
+                            "$${"%,.2f".format(monthlyGoal)}"
+                        },
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.Bold,
                         color = Color.White
                     )
                     Text(
-                        text = "planned",
+                        text = when {
+                            isIrregular && !hasFixedGoal -> "received"
+                            isIrregular -> "est. monthly"
+                            else -> "planned"
+                        },
                         style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
                         color = NavyTextMuted
                     )

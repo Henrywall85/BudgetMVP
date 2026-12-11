@@ -38,9 +38,11 @@ import com.henry.budgetmvp.data.BudgetTransaction
 import com.henry.budgetmvp.data.CategoryWithItems
 import com.henry.budgetmvp.data.EnvelopeItem
 import com.henry.budgetmvp.data.IncomeStream
+import com.henry.budgetmvp.data.TransactionSource
 import com.henry.budgetmvp.data.TransactionType
 import com.henry.budgetmvp.ui.components.*
 import com.henry.budgetmvp.ui.theme.*
+import com.henry.budgetmvp.util.getEffectiveMonthlyIncome
 import com.henry.budgetmvp.util.getMonthlyGoalForMonth
 import sh.calvin.reorderable.ReorderableItem
 import sh.calvin.reorderable.rememberReorderableLazyListState
@@ -122,13 +124,33 @@ fun BudgetScreen(
         mutableStateListOf<CategoryWithItems>().apply { addAll(categoriesWithItems) }
     }
 
-    val totalIncome = remember(streams, yearMonth) {
-        streams.sumOf { it.getMonthlyGoalForMonth(yearMonth) }
+    val receivedByStreamForMonth = remember(filteredTransactions) {
+        filteredTransactions.asSequence()
+            .filter {
+                it.type == TransactionType.INCOME &&
+                    !TransactionSource.isBalanceOnly(it) &&
+                    !it.incomeStreamId.isNullOrBlank()
+            }
+            .groupBy { it.incomeStreamId!! }
+            .mapValues { (_, txs) -> txs.sumOf { it.amount } }
+    }
+
+    val totalIncome = remember(streams, yearMonth, receivedByStreamForMonth) {
+        streams.sumOf { stream ->
+            stream.getEffectiveMonthlyIncome(
+                yearMonth = yearMonth,
+                receivedForStream = receivedByStreamForMonth[stream.id] ?: 0.0
+            )
+        }
     }
 
     val uncategorizedTransactions = remember(allTransactions, filteredTransactions) {
         val sourceList = if (allTransactions.isNotEmpty()) allTransactions else filteredTransactions
-        sourceList.filter { it.type == TransactionType.EXPENSE && (it.itemId == null || it.itemId.isBlank()) }
+        sourceList.filter {
+            it.type == TransactionType.EXPENSE &&
+                !TransactionSource.isBalanceOnly(it) &&
+                (it.itemId == null || it.itemId.isBlank())
+        }
     }
 
     LaunchedEffect(uncategorizedTransactions.size) {

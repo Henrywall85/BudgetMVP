@@ -13,11 +13,19 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.composables.icons.lucide.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import com.henry.budgetmvp.data.HouseholdInvite
 import com.henry.budgetmvp.data.UserProfile
-import com.henry.budgetmvp.ui.theme.BrandEmerald
+import com.henry.budgetmvp.ui.theme.CoralSoft
+import com.henry.budgetmvp.ui.theme.MintAccent
+import com.henry.budgetmvp.ui.theme.MintOnAccent
+import com.henry.budgetmvp.ui.theme.NavyCardBorder
+import com.henry.budgetmvp.ui.theme.NavyCardSurface
+import com.henry.budgetmvp.ui.theme.NavyHeader
+import com.henry.budgetmvp.ui.theme.NavyTextMuted
+import com.henry.budgetmvp.ui.theme.NavyTrack
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -37,12 +45,16 @@ fun HouseholdScreen(
     var showLeaveDialog by remember { mutableStateOf(false) }
     var showResetDialog by remember { mutableStateOf(false) }
 
-    Column(modifier = Modifier.fillMaxSize()) {
-        // Consistent Emerald Top App Bar
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+    ) {
+        // Midnight Navy Top App Bar (Matches Budget, Home, Calendar & Settings)
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(BrandEmerald)
+                .background(NavyHeader)
                 .statusBarsPadding()
                 .padding(start = 8.dp, end = 12.dp, top = 6.dp, bottom = 14.dp)
         ) {
@@ -65,7 +77,8 @@ fun HouseholdScreen(
                         text = "HOUSEHOLD & FAMILY",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Black,
-                        color = Color.White
+                        color = Color.White,
+                        letterSpacing = 0.8.sp
                     )
                 }
 
@@ -85,7 +98,7 @@ fun HouseholdScreen(
                 .fillMaxSize()
                 .padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 112.dp)
                 .verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(20.dp)
+            verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
 
         // 1. INCOMING INVITES SECTION (Only shows if there are invites)
@@ -94,13 +107,14 @@ fun HouseholdScreen(
                 text = "INCOMING INVITATIONS",
                 style = MaterialTheme.typography.labelLarge,
                 fontWeight = FontWeight.ExtraBold,
-                color = MaterialTheme.colorScheme.secondary
+                color = MaterialTheme.colorScheme.primary
             )
             pendingInvites.forEach { invite ->
-                Card(
+                Surface(
                     modifier = Modifier.fillMaxWidth(),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.4f)),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.2f))
+                    shape = RoundedCornerShape(18.dp),
+                    color = NavyCardSurface,
+                    border = BorderStroke(1.dp, MintAccent.copy(alpha = 0.45f))
                 ) {
                     Row(
                         modifier = Modifier.padding(16.dp),
@@ -111,22 +125,24 @@ fun HouseholdScreen(
                             Text(
                                 text = "Invite from ${invite.fromEmail}",
                                 style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = FontWeight.Bold
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White
                             )
                             Text(
                                 text = "Join their shared budget",
-                                style = MaterialTheme.typography.labelSmall
+                                style = MaterialTheme.typography.labelSmall,
+                                color = NavyTextMuted
                             )
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             IconButton(onClick = { onDeclineInvite(invite) }) {
-                                Icon(Lucide.X, contentDescription = "Decline", tint = MaterialTheme.colorScheme.error)
+                                Icon(Lucide.X, contentDescription = "Decline", tint = CoralSoft)
                             }
                             IconButton(
                                 onClick = { onAcceptInvite(invite) },
-                                colors = IconButtonDefaults.iconButtonColors(containerColor = MaterialTheme.colorScheme.primary)
+                                colors = IconButtonDefaults.iconButtonColors(containerColor = MintAccent)
                             ) {
-                                Icon(Lucide.Check, contentDescription = "Accept", tint = MaterialTheme.colorScheme.onPrimary)
+                                Icon(Lucide.Check, contentDescription = "Accept", tint = MintOnAccent)
                             }
                         }
                     }
@@ -135,65 +151,70 @@ fun HouseholdScreen(
         }
 
         // 2. MEMBERS LIST SECTION
-        Card(
+        Surface(
             modifier = Modifier.fillMaxWidth(),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-            elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+            shape = RoundedCornerShape(18.dp),
+            color = NavyCardSurface,
+            border = BorderStroke(1.dp, NavyCardBorder)
         ) {
             Column(modifier = Modifier.padding(16.dp)) {
                 Text(
                     text = "HOUSEHOLD MEMBERS",
                     style = MaterialTheme.typography.labelLarge,
                     fontWeight = FontWeight.ExtraBold,
-                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.7f)
+                    color = MintAccent,
+                    letterSpacing = 0.6.sp
                 )
                 Spacer(modifier = Modifier.height(12.dp))
-                
+
                 members.forEach { member ->
                     Row(
-                        modifier = Modifier.padding(vertical = 12.dp),
+                        modifier = Modifier.padding(vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Surface(
                             shape = androidx.compose.foundation.shape.CircleShape,
-                            color = MaterialTheme.colorScheme.primaryContainer,
+                            color = MintAccent.copy(alpha = 0.16f),
                             modifier = Modifier.size(40.dp)
                         ) {
                             Box(contentAlignment = Alignment.Center) {
-                                Icon(Lucide.User, contentDescription = null, modifier = Modifier.size(20.dp))
+                                Icon(Lucide.User, contentDescription = null, tint = MintAccent, modifier = Modifier.size(20.dp))
                             }
                         }
-                        Spacer(modifier = Modifier.width(16.dp))
+                        Spacer(modifier = Modifier.width(14.dp))
                         Column {
                             Text(
                                 text = if (member.userId == currentUserId) "You" else member.email,
                                 style = MaterialTheme.typography.bodyLarge,
-                                fontWeight = FontWeight.SemiBold
+                                fontWeight = FontWeight.SemiBold,
+                                color = Color.White
                             )
                             if (member.userId == member.householdId) {
-                                Text("Owner", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                                Text("Owner", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = MintAccent)
                             }
                         }
                     }
                     if (member != members.last()) {
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
+                        HorizontalDivider(color = NavyCardBorder)
                     }
                 }
             }
         }
 
         // 3. INVITE NEW MEMBER SECTION
-        Card(
+        Surface(
             modifier = Modifier.fillMaxWidth(),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.2f)),
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.1f))
+            shape = RoundedCornerShape(18.dp),
+            color = NavyCardSurface,
+            border = BorderStroke(1.dp, NavyCardBorder)
         ) {
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text(
                     text = "INVITE A SPOUSE",
                     style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.ExtraBold
+                    fontWeight = FontWeight.ExtraBold,
+                    color = MintAccent,
+                    letterSpacing = 0.6.sp
                 )
                 OutlinedTextField(
                     value = inviteEmail,
@@ -202,7 +223,16 @@ fun HouseholdScreen(
                     placeholder = { Text("email@example.com") },
                     modifier = Modifier.fillMaxWidth(),
                     singleLine = true,
-                    leadingIcon = { Icon(Lucide.Mail, contentDescription = null) }
+                    leadingIcon = { Icon(Lucide.Mail, contentDescription = null, tint = MintAccent) },
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedTextColor = Color.White,
+                        unfocusedTextColor = Color.White,
+                        focusedBorderColor = MintAccent,
+                        unfocusedBorderColor = NavyCardBorder,
+                        focusedLabelColor = MintAccent,
+                        unfocusedLabelColor = NavyTextMuted,
+                        cursorColor = MintAccent
+                    )
                 )
                 Button(
                     onClick = {
@@ -211,12 +241,19 @@ fun HouseholdScreen(
                             inviteEmail = ""
                         }
                     },
-                    modifier = Modifier.fillMaxWidth(),
-                    enabled = inviteEmail.contains("@")
+                    modifier = Modifier.fillMaxWidth().height(50.dp),
+                    shape = RoundedCornerShape(14.dp),
+                    enabled = inviteEmail.contains("@"),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MintAccent,
+                        contentColor = MintOnAccent,
+                        disabledContainerColor = NavyTrack,
+                        disabledContentColor = NavyTextMuted
+                    )
                 ) {
                     Icon(Lucide.Send, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(8.dp))
-                    Text("SEND INVITATION")
+                    Text("SEND INVITATION", fontWeight = FontWeight.ExtraBold)
                 }
             }
         }
@@ -226,20 +263,18 @@ fun HouseholdScreen(
         // 4. RESET ACTION
         OutlinedButton(
             onClick = { showResetDialog = true },
-            modifier = Modifier.fillMaxWidth().height(56.dp),
-            shape = MaterialTheme.shapes.medium,
+            modifier = Modifier.fillMaxWidth().height(52.dp),
+            shape = RoundedCornerShape(14.dp),
             colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.5f))
         ) {
             Text("WIPE ALL BUDGET DATA", fontWeight = FontWeight.Bold)
         }
 
-        Spacer(modifier = Modifier.height(12.dp))
-
         OutlinedButton(
             onClick = { showLeaveDialog = true },
-            modifier = Modifier.fillMaxWidth().height(56.dp),
-            shape = MaterialTheme.shapes.medium,
+            modifier = Modifier.fillMaxWidth().height(52.dp),
+            shape = RoundedCornerShape(14.dp),
             colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.onSurfaceVariant),
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
         ) {

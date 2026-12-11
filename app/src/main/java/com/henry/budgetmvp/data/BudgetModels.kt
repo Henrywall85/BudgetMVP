@@ -15,7 +15,7 @@ data class IncomeStream(
     val monthYear: String = "", // e.g. "2026-08"
     val sourceName: String = "",
     val monthlyAmount: Double = 0.0,
-    val payScheduleType: String = "BI_WEEKLY", // "BI_WEEKLY", "WEEKLY", "TWICE_MONTHLY", "MONTHLY", "CUSTOM"
+    val payScheduleType: String = "BI_WEEKLY", // "BI_WEEKLY", "WEEKLY", "TWICE_MONTHLY", "MONTHLY", "CUSTOM", "IRREGULAR"
     val anchorDate: String = "",                   // Reference date in "yyyy-MM-dd"
     val payDays: String = ""                       // Comma-separated days for non-anchor types
 )
@@ -70,6 +70,11 @@ object TransactionSource {
     const val PDF_IMPORT = "PDF_IMPORT"
     const val NOTIFICATION = "NOTIFICATION"
     const val ADJUSTMENT = "ADJUSTMENT"
+    const val STARTING_BALANCE = "STARTING_BALANCE"
+
+    fun isBalanceOnly(tx: BudgetTransaction): Boolean {
+        return tx.source == STARTING_BALANCE || tx.source == ADJUSTMENT
+    }
 }
 
 object CaptureStatus {
@@ -101,7 +106,9 @@ data class BudgetTransaction(
     val itemId: String? = null, // For Expenses
     val incomeStreamId: String? = null, // For Income
     val reconcileStatus: String = ReconcileStatus.UNCLEARED,
-    val source: String = TransactionSource.MANUAL
+    val source: String = TransactionSource.MANUAL,
+    val approved: Boolean = true, // Imported/matched transactions arrive unapproved for quick review
+    val matchedNote: String = "" // Stores bank import text when merged with a manual transaction
 )
 
 @Entity(tableName = "user_profile_table")
@@ -129,6 +136,19 @@ data class CapturedNotification(
     val capturedAtMillis: Long = System.currentTimeMillis(),
     val status: String = CaptureStatus.PENDING,
     val dedupeKey: String = ""
+)
+
+@Entity(tableName = "payee_rule_table")
+data class PayeeRule(
+    @PrimaryKey val id: String = UUID.randomUUID().toString(),
+    val userId: String = "",
+    val householdId: String = "",
+    val matchText: String = "", // Normalized text to match against raw bank descriptions
+    val matchOperator: String = "CONTAINS", // "IS" or "CONTAINS"
+    val cleanPayeeName: String = "", // Clean merchant name to apply on import
+    val defaultItemId: String? = null, // Last matched EnvelopeItem ID
+    val defaultItemName: String = "", // Envelope name (carries rules seamlessly across months!)
+    val defaultCategoryName: String = "" // Category name fallback for auto-create
 )
 
 data class HouseholdInvite(

@@ -13,6 +13,7 @@ import com.henry.budgetmvp.data.BudgetTransaction
 import com.henry.budgetmvp.data.CategoryWithItems
 import com.henry.budgetmvp.data.EnvelopeItem
 import com.henry.budgetmvp.data.IncomeStream
+import com.henry.budgetmvp.data.PayeeRule
 import com.henry.budgetmvp.data.TransactionType
 import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
 import com.tom_roush.pdfbox.pdmodel.PDDocument
@@ -158,7 +159,9 @@ object PdfStatementParser {
         existingTransactions: List<BudgetTransaction> = emptyList(),
         envelopeItems: List<EnvelopeItem> = emptyList(),
         categoriesWithItems: List<CategoryWithItems> = emptyList(),
-        incomeStreams: List<IncomeStream> = emptyList()
+        incomeStreams: List<IncomeStream> = emptyList(),
+        payeeRules: List<PayeeRule> = emptyList(),
+        lastReconciledAt: String = ""
     ): CsvParseResult = withContext(Dispatchers.IO) {
         if (!pdfBoxInitialized) {
             PDFBoxResourceLoader.init(context.applicationContext)
@@ -195,7 +198,9 @@ object PdfStatementParser {
             existingTransactions = existingTransactions,
             envelopeItems = envelopeItems,
             categoriesWithItems = categoriesWithItems,
-            incomeStreams = incomeStreams
+            incomeStreams = incomeStreams,
+            payeeRules = payeeRules,
+            lastReconciledAt = lastReconciledAt
         )
 
         val methodTag = if (usedOcr) "PDF OCR" else "PDF Statement"
@@ -281,7 +286,9 @@ object PdfStatementParser {
         envelopeItems: List<EnvelopeItem> = emptyList(),
         defaultYear: Int = LocalDate.now().year,
         categoriesWithItems: List<CategoryWithItems> = emptyList(),
-        incomeStreams: List<IncomeStream> = emptyList()
+        incomeStreams: List<IncomeStream> = emptyList(),
+        payeeRules: List<PayeeRule> = emptyList(),
+        lastReconciledAt: String = ""
     ): CsvParseResult {
         val lines = rawText
             .replace("\uFEFF", "")
@@ -388,38 +395,46 @@ object PdfStatementParser {
                 previousRunningBalance = currentRunningBalance
             }
 
-            val isDup = isDuplicateTransaction(rowDate, absAmount, txType, existingTransactions)
             val placement = if (txType == TransactionType.EXPENSE) {
                 MerchantCategorizer.suggestPlacement(
                     merchant = merchant,
                     historyMap = merchantToItemHistory,
                     categoriesWithItems = categoriesWithItems,
-                    fallbackItems = envelopeItems
+                    fallbackItems = envelopeItems,
+                    payeeRules = payeeRules
                 )
             } else null
+            val cleanMerchant = placement?.cleanPayeeName ?: merchant
             val suggestedStream = if (txType == TransactionType.INCOME) {
-                MerchantCategorizer.suggestIncomeStreamId(merchant, incomeStreams)
+                MerchantCategorizer.suggestIncomeStreamId(cleanMerchant, incomeStreams)
             } else null
 
             parsed.add(
                 ParsedCsvTransaction(
                     rowIndex = parsed.size,
                     date = rowDate,
-                    merchant = merchant,
+                    merchant = cleanMerchant,
                     amount = absAmount,
                     type = txType,
                     note = "Imported via PDF",
-                    isProbableDuplicate = isDup,
+                    isProbableDuplicate = false,
                     suggestedItemId = placement?.existingItemId,
                     suggestedIncomeStreamId = suggestedStream,
                     suggestedCategoryName = placement?.suggestedCategoryName,
-                    suggestedItemName = placement?.suggestedItemName
+                    suggestedItemName = placement?.suggestedItemName,
+                    rawBankMerchant = merchant
                 )
             )
         }
 
-        return CsvParseResult(
+        val annotated = StatementMatcher.annotateRows(
             rows = parsed.sortedByDescending { it.date },
+            existingTransactions = existingTransactions,
+            lastReconciledAt = lastReconciledAt
+        )
+
+        return CsvParseResult(
+            rows = annotated,
             skippedRows = skipped,
             detectedFormat = "PDF Bank Statement"
         )

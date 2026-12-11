@@ -33,6 +33,12 @@ import com.composables.icons.lucide.*
 import com.henry.budgetmvp.data.BudgetTransaction
 import com.henry.budgetmvp.data.IncomeStream
 import com.henry.budgetmvp.data.TransactionType
+import com.henry.budgetmvp.ui.theme.MintAccent
+import com.henry.budgetmvp.ui.theme.MintOnAccent
+import com.henry.budgetmvp.ui.theme.NavyCardBorder
+import com.henry.budgetmvp.ui.theme.NavyCardSurface
+import com.henry.budgetmvp.ui.theme.NavyTextMuted
+import com.henry.budgetmvp.ui.theme.NavyTrack
 import com.henry.budgetmvp.util.getPayDaysCountForMonth
 import com.henry.budgetmvp.util.getMonthlyGoalForMonth
 import com.henry.budgetmvp.util.calculatePayDaysForMonth
@@ -400,6 +406,13 @@ fun IncomeEntrySheet(
     var amount by remember { mutableStateOf(targetStream?.monthlyAmount?.let { if (it == 0.0) "" else it.toString() } ?: "") }
     
     var payScheduleType by remember { mutableStateOf(targetStream?.payScheduleType ?: "BI_WEEKLY") }
+    var lastRecurringScheduleType by remember {
+        mutableStateOf(
+            if (targetStream?.payScheduleType != null && targetStream.payScheduleType != "IRREGULAR") {
+                targetStream.payScheduleType
+            } else "BI_WEEKLY"
+        )
+    }
     var anchorDate by remember { mutableStateOf(targetStream?.anchorDate ?: "") }
     var selectedPayDays by remember { 
         mutableStateOf(
@@ -412,11 +425,16 @@ fun IncomeEntrySheet(
     val focusManager = LocalFocusManager.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val commaTransformation = remember { ThousandsSeparatorTransformation() }
+    val isIrregular = payScheduleType == "IRREGULAR"
 
     val isFormValid by remember {
         derivedStateOf {
-            source.isNotBlank() && (amount.toDoubleOrNull() ?: 0.0) > 0 && 
-            (if (payScheduleType == "WEEKLY" || payScheduleType == "BI_WEEKLY") anchorDate.isNotBlank() else selectedPayDays.isNotEmpty())
+            if (payScheduleType == "IRREGULAR") {
+                source.isNotBlank() && (amount.isBlank() || (amount.toDoubleOrNull() ?: -1.0) >= 0.0)
+            } else {
+                source.isNotBlank() && (amount.toDoubleOrNull() ?: 0.0) > 0 &&
+                    (if (payScheduleType == "WEEKLY" || payScheduleType == "BI_WEEKLY") anchorDate.isNotBlank() else selectedPayDays.isNotEmpty())
+            }
         }
     }
 
@@ -428,7 +446,7 @@ fun IncomeEntrySheet(
         CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
             Column(
                 modifier = Modifier.padding(16.dp).verticalScroll(rememberScrollState()).padding(bottom = 32.dp),
-                verticalArrangement = Arrangement.spacedBy(20.dp)
+                verticalArrangement = Arrangement.spacedBy(18.dp)
             ) {
                 Text(
                     text = if (targetStream != null) "Edit ${targetStream.sourceName}" else "Add New Income Source",
@@ -436,10 +454,56 @@ fun IncomeEntrySheet(
                     fontWeight = FontWeight.Bold
                 )
 
+                // Income Cadence Mode Switcher (Recurring vs Irregular / Contractor)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f))
+                        .padding(3.dp),
+                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                ) {
+                    val modes = listOf(false to "Recurring Schedule", true to "Irregular / Contractor")
+                    modes.forEach { (irregularOption, label) ->
+                        val selected = isIrregular == irregularOption
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(9.dp))
+                                .background(if (selected) NavyCardSurface else Color.Transparent)
+                                .clickable {
+                                    if (irregularOption) {
+                                        if (payScheduleType != "IRREGULAR") {
+                                            lastRecurringScheduleType = payScheduleType
+                                        }
+                                        payScheduleType = "IRREGULAR"
+                                    } else {
+                                        payScheduleType = lastRecurringScheduleType
+                                    }
+                                }
+                                .padding(vertical = 9.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = label,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                color = if (selected) Color.White else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+
                 OutlinedTextField(
                     value = source,
                     onValueChange = { source = it },
                     label = { Text("Income Source Name") },
+                    placeholder = {
+                        Text(
+                            text = if (isIrregular) "e.g., Contract Billing, Freelance, Side Gig" else "e.g., Main Paycheck, Salary",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f)
+                        )
+                    },
                     modifier = Modifier.fillMaxWidth(),
                     keyboardOptions = KeyboardOptions(
                         imeAction = ImeAction.Next,
@@ -449,145 +513,207 @@ fun IncomeEntrySheet(
                     singleLine = true
                 )
 
-                OutlinedTextField(
-                    value = amount,
-                    onValueChange = { input ->
-                        if (input.count { it.toString() == "." } <= 1 && input.all { it.isDigit() || it.toString() == "." }) { amount = input }
-                    },
-                    label = { Text("Paycheck Amount") },
-                    placeholder = { Text("$0.00", color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)) },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Done),
-                    keyboardActions = KeyboardActions(onDone = { focusManager.clearFocus() }),
-                    visualTransformation = commaTransformation,
-                    modifier = Modifier.fillMaxWidth(),
-                    singleLine = true
-                )
-
-                // Multi-Select Payday Trigger Card
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Pay Schedule", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
-                    
-                    OutlinedCard(
-                        onClick = { showPaydayPicker = true },
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    OutlinedTextField(
+                        value = amount,
+                        onValueChange = { input ->
+                            if (input.count { it.toString() == "." } <= 1 && input.all { it.isDigit() || it.toString() == "." }) { amount = input }
+                        },
+                        label = {
+                            Text(if (isIrregular) "Estimated Monthly Income (Optional)" else "Paycheck Amount")
+                        },
+                        placeholder = { Text("$0.00", color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)) },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Done),
+                        keyboardActions = KeyboardActions(onDone = { focusManager.clearFocus() }),
+                        visualTransformation = commaTransformation,
                         modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(16.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                                Icon(
-                                    imageVector = Lucide.CalendarDays,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(24.dp)
-                                )
-                                Spacer(modifier = Modifier.width(16.dp))
-                                Column {
-                                    val scheduleLabel = when(payScheduleType) {
-                                        "WEEKLY" -> "Weekly (Starting ${anchorDate})"
-                                        "BI_WEEKLY" -> "Every 2 Weeks (Starting ${anchorDate})"
-                                        "TWICE_MONTHLY" -> "Twice Monthly"
-                                        "MONTHLY" -> "Monthly"
-                                        else -> "Custom Dates"
-                                    }
-                                    Text(
-                                        text = scheduleLabel,
-                                        style = MaterialTheme.typography.bodyLarge,
-                                        fontWeight = FontWeight.SemiBold
-                                    )
-                                    Text(
-                                        text = if (payScheduleType == "WEEKLY" || payScheduleType == "BI_WEEKLY") "Dynamic Schedule" 
-                                               else if (selectedPayDays.isEmpty()) "No days selected" 
-                                               else selectedPayDays.sorted().joinToString(", ") { "Day $it" },
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                            }
-                            Icon(
-                                imageVector = Lucide.ChevronRight,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
-                                modifier = Modifier.size(20.dp)
-                            )
-                        }
-                    }
-
-                    val typedAmount = amount.toDoubleOrNull() ?: 0.0
-                    val previewYM = remember { YearMonth.now() }
-                    val tempStream = remember(typedAmount, payScheduleType, anchorDate, selectedPayDays) {
-                        IncomeStream(
-                            monthlyAmount = typedAmount,
-                            payScheduleType = payScheduleType,
-                            anchorDate = anchorDate,
-                            payDays = selectedPayDays.sorted().joinToString(",")
+                        singleLine = true
+                    )
+                    if (isIrregular) {
+                        Text(
+                            text = "Leave blank (or $0) if your billing varies every month — any payment you log under this source automatically adds to your Ready to Assign balance.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
-                    val previewPayDaysCount = remember(tempStream, previewYM) { tempStream.getPayDaysCountForMonth(previewYM) }
-                    val previewMonthlyTotal = remember(tempStream, previewYM) { tempStream.getMonthlyGoalForMonth(previewYM) }
+                }
 
-                    if (typedAmount > 0) {
-                        Surface(
-                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f),
+                if (isIrregular) {
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(14.dp),
+                        color = NavyCardSurface,
+                        border = BorderStroke(1.dp, MintAccent.copy(alpha = 0.45f))
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(14.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(38.dp)
+                                    .clip(CircleShape)
+                                    .background(MintAccent.copy(alpha = 0.16f)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Lucide.Briefcase,
+                                    contentDescription = null,
+                                    tint = MintAccent,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Flexible / As-Billed Pay Schedule",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color.White
+                                )
+                                Text(
+                                    text = "No fixed paydays required. Record income transactions whenever clients pay an invoice.",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = NavyTextMuted
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    // Multi-Select Payday Trigger Card
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("Pay Schedule", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                        
+                        OutlinedCard(
+                            onClick = { showPaydayPicker = true },
+                            modifier = Modifier.fillMaxWidth(),
                             shape = RoundedCornerShape(12.dp),
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.2f)),
-                            modifier = Modifier.fillMaxWidth()
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
                         ) {
                             Row(
-                                modifier = Modifier.padding(14.dp).fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
+                                modifier = Modifier.padding(16.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
                             ) {
-                                Column {
-                                    Text(
-                                        text = "Total Monthly Goal (${previewYM.format(DateTimeFormatter.ofPattern("MMM yyyy"))})",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                                    Icon(
+                                        imageVector = Lucide.CalendarDays,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(24.dp)
                                     )
-                                    Text(
-                                        text = "$${"%,.2f".format(previewMonthlyTotal)}",
-                                        style = MaterialTheme.typography.titleMedium,
-                                        fontWeight = FontWeight.Black,
-                                        color = MaterialTheme.colorScheme.primary
-                                    )
+                                    Spacer(modifier = Modifier.width(16.dp))
+                                    Column {
+                                        val scheduleLabel = when(payScheduleType) {
+                                            "WEEKLY" -> "Weekly (Starting ${anchorDate})"
+                                            "BI_WEEKLY" -> "Every 2 Weeks (Starting ${anchorDate})"
+                                            "TWICE_MONTHLY" -> "Twice Monthly"
+                                            "MONTHLY" -> "Monthly"
+                                            else -> "Custom Dates"
+                                        }
+                                        Text(
+                                            text = scheduleLabel,
+                                            style = MaterialTheme.typography.bodyLarge,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                        Text(
+                                            text = if (payScheduleType == "WEEKLY" || payScheduleType == "BI_WEEKLY") "Dynamic Schedule" 
+                                                   else if (selectedPayDays.isEmpty()) "No days selected" 
+                                                   else selectedPayDays.sorted().joinToString(", ") { "Day $it" },
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
                                 }
-                                Surface(
-                                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
-                                    shape = RoundedCornerShape(8.dp)
+                                Icon(
+                                    imageVector = Lucide.ChevronRight,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                        }
+
+                        val typedAmount = amount.toDoubleOrNull() ?: 0.0
+                        val previewYM = remember { YearMonth.now() }
+                        val tempStream = remember(typedAmount, payScheduleType, anchorDate, selectedPayDays) {
+                            IncomeStream(
+                                monthlyAmount = typedAmount,
+                                payScheduleType = payScheduleType,
+                                anchorDate = anchorDate,
+                                payDays = selectedPayDays.sorted().joinToString(",")
+                            )
+                        }
+                        val previewPayDaysCount = remember(tempStream, previewYM) { tempStream.getPayDaysCountForMonth(previewYM) }
+                        val previewMonthlyTotal = remember(tempStream, previewYM) { tempStream.getMonthlyGoalForMonth(previewYM) }
+
+                        if (typedAmount > 0) {
+                            Surface(
+                                color = NavyCardSurface,
+                                shape = RoundedCornerShape(14.dp),
+                                border = BorderStroke(1.dp, NavyCardBorder),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(14.dp).fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Text(
-                                        text = "$previewPayDaysCount Paycheck${if (previewPayDaysCount > 1) "s" else ""}",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontWeight = FontWeight.Bold,
-                                        color = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                                    )
+                                    Column {
+                                        Text(
+                                            text = "Total Monthly Goal (${previewYM.format(DateTimeFormatter.ofPattern("MMM yyyy"))})",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = NavyTextMuted
+                                        )
+                                        Text(
+                                            text = "$${"%,.2f".format(previewMonthlyTotal)}",
+                                            style = MaterialTheme.typography.titleMedium,
+                                            fontWeight = FontWeight.Black,
+                                            color = Color.White
+                                        )
+                                    }
+                                    Surface(
+                                        color = MintAccent.copy(alpha = 0.16f),
+                                        shape = RoundedCornerShape(8.dp)
+                                    ) {
+                                        Text(
+                                            text = "$previewPayDaysCount Paycheck${if (previewPayDaysCount > 1) "s" else ""}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = MintAccent,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                        )
+                                    }
                                 }
                             }
                         }
                     }
                 }
 
-                Spacer(modifier = Modifier.height(8.dp))
+                Spacer(modifier = Modifier.height(4.dp))
 
                 Button(
                     onClick = { 
                         onConfirm(
-                            source, 
+                            source.trim(), 
                             amount.toDoubleOrNull() ?: 0.0, 
                             payScheduleType,
-                            anchorDate,
-                            selectedPayDays.sorted().joinToString(",")
+                            if (isIrregular) "" else anchorDate,
+                            if (isIrregular) "" else selectedPayDays.sorted().joinToString(",")
                         ) 
                     },
                     enabled = isFormValid,
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier.fillMaxWidth().height(50.dp),
+                    shape = RoundedCornerShape(14.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MintAccent,
+                        contentColor = MintOnAccent
+                    )
                 ) {
-                    Text(if (targetStream != null) "Update Income Source" else "Save Income Source")
+                    Text(
+                        text = if (targetStream != null) "Update Income Source" else "Save Income Source",
+                        fontWeight = FontWeight.ExtraBold
+                    )
                 }
 
                 if (targetStream != null) {
@@ -693,8 +819,8 @@ fun Material3MultiDatePickerDialog(
                                 },
                                 label = { Text(modeLabels[index], style = MaterialTheme.typography.labelSmall) },
                                 colors = FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = Color(0xFF059669).copy(alpha = 0.15f),
-                                    selectedLabelColor = Color(0xFF059669)
+                                    selectedContainerColor = NavyCardSurface,
+                                    selectedLabelColor = MintAccent
                                 )
                             )
                         }
@@ -795,7 +921,7 @@ fun Material3MultiDatePickerDialog(
                                             modifier = Modifier
                                                 .size(34.dp)
                                                 .clip(CircleShape)
-                                                .background(if (isHighlighted) Color(0xFF059669) else Color.Transparent)
+                                                .background(if (isHighlighted) MintAccent else Color.Transparent)
                                                 .clickable {
                                                     when (scheduleType) {
                                                         "WEEKLY", "BI_WEEKLY" -> {
@@ -815,7 +941,7 @@ fun Material3MultiDatePickerDialog(
                                                 text = dayNumber.toString(),
                                                 style = MaterialTheme.typography.bodyMedium,
                                                 fontWeight = if (isHighlighted) FontWeight.Bold else FontWeight.Normal,
-                                                color = if (isHighlighted) Color.White else MaterialTheme.colorScheme.onSurface
+                                                color = if (isHighlighted) MintOnAccent else MaterialTheme.colorScheme.onSurface
                                             )
                                         }
                                     } else {
@@ -840,10 +966,13 @@ fun Material3MultiDatePickerDialog(
                         Spacer(modifier = Modifier.width(8.dp))
                         Button(
                             onClick = { onConfirm(selectedDays, scheduleType, anchorDate); onDismiss() },
-                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF059669)),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = MintAccent,
+                                contentColor = MintOnAccent
+                            ),
                             enabled = if (scheduleType == "WEEKLY" || scheduleType == "BI_WEEKLY") anchorDate.isNotBlank() else selectedDays.isNotEmpty()
                         ) {
-                            Text("OK")
+                            Text("OK", fontWeight = FontWeight.ExtraBold)
                         }
                     }
                 }

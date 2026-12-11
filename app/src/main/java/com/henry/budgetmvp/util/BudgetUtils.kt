@@ -90,6 +90,7 @@ fun calculatePayDaysForMonth(
     currentYearMonth: java.time.YearMonth
 ): List<Int> {
     return when (type) {
+        "IRREGULAR" -> emptyList()
         "WEEKLY", "BI_WEEKLY" -> {
             if (anchorDate.isBlank()) emptyList()
             else {
@@ -127,6 +128,7 @@ fun calculatePayDaysForMonth(
 }
 
 fun com.henry.budgetmvp.data.IncomeStream.getPayDaysCountForMonth(yearMonth: java.time.YearMonth): Int {
+    if (payScheduleType == "IRREGULAR") return 1
     val days = calculatePayDaysForMonth(payScheduleType, anchorDate, payDays, yearMonth)
     return if (days.isNotEmpty()) days.size else when (payScheduleType) {
         "WEEKLY" -> 4
@@ -138,6 +140,25 @@ fun com.henry.budgetmvp.data.IncomeStream.getPayDaysCountForMonth(yearMonth: jav
 }
 
 fun com.henry.budgetmvp.data.IncomeStream.getMonthlyGoalForMonth(yearMonth: java.time.YearMonth): Double {
+    if (payScheduleType == "IRREGULAR") return monthlyAmount.coerceAtLeast(0.0)
     val count = getPayDaysCountForMonth(yearMonth)
     return monthlyAmount * count
+}
+
+/**
+ * Computes how much an income stream contributes to the month's budgetable income pool.
+ * For fixed schedules, this is the planned monthly goal.
+ * For IRREGULAR / contractor streams, it uses the higher of the optional monthly estimate
+ * and actual logged payments received under that stream this month — so setting $0 planned
+ * and logging invoices as they arrive immediately unlocks funds in Ready to Assign.
+ */
+fun com.henry.budgetmvp.data.IncomeStream.getEffectiveMonthlyIncome(
+    yearMonth: java.time.YearMonth,
+    receivedForStream: Double
+): Double {
+    return if (payScheduleType == "IRREGULAR") {
+        maxOf(monthlyAmount.coerceAtLeast(0.0), receivedForStream.coerceAtLeast(0.0))
+    } else {
+        getMonthlyGoalForMonth(yearMonth)
+    }
 }

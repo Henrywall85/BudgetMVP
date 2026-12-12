@@ -5,6 +5,7 @@ import androidx.compose.animation.*
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
@@ -21,8 +22,10 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.composables.icons.lucide.*
 import com.henry.budgetmvp.data.BudgetTransaction
 import com.henry.budgetmvp.data.BudgetCategory
@@ -78,15 +81,18 @@ private fun RowScope.NavigationTabItem(
             Icon(
                 imageVector = icon,
                 contentDescription = label,
-                modifier = Modifier.size(22.dp),
+                modifier = Modifier.size(21.dp),
                 tint = contentColor
             )
             Spacer(modifier = Modifier.height(3.dp))
             Text(
                 text = label,
-                style = MaterialTheme.typography.labelSmall,
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
                 fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                color = contentColor
+                color = contentColor,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis
             )
         }
     }
@@ -450,35 +456,6 @@ fun AppNavigation(
         ) {
             CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
                 Scaffold(
-                    floatingActionButton = {
-                        val showQuickAddFab = currentScreen in listOf(
-                            Screen.HOME, Screen.BUDGET, Screen.CALENDAR, Screen.TRANSACTIONS
-                        ) && !isUncategorizedBubblesOpen
-                        AnimatedVisibility(
-                            visible = showQuickAddFab,
-                            enter = fadeIn(tween(200)) + scaleIn(tween(200)),
-                            exit = fadeOut(tween(150)) + scaleOut(tween(150))
-                        ) {
-                            FloatingActionButton(
-                                onClick = {
-                                    editingTransaction = null
-                                    showTransactionEditSheet = true
-                                },
-                                shape = CircleShape,
-                                containerColor = NavyCardSurface,
-                                contentColor = Color.White,
-                                elevation = FloatingActionButtonDefaults.elevation(defaultElevation = 6.dp),
-                                modifier = Modifier.size(56.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Lucide.Plus,
-                                    contentDescription = "Quick Add Transaction",
-                                    tint = Color.White,
-                                    modifier = Modifier.size(26.dp)
-                                )
-                            }
-                        }
-                    },
                     bottomBar = {
                         if (currentScreen != Screen.LOGIN && currentScreen != Screen.SIGNUP && currentScreen != Screen.RECONCILE) {
                             AnimatedVisibility(
@@ -486,52 +463,107 @@ fun AppNavigation(
                                 enter = fadeIn(animationSpec = tween(400, easing = androidx.compose.animation.core.FastOutSlowInEasing)) + slideInVertically(initialOffsetY = { it }, animationSpec = tween(400, easing = androidx.compose.animation.core.FastOutSlowInEasing)),
                                 exit = fadeOut(animationSpec = tween(350, easing = androidx.compose.animation.core.FastOutSlowInEasing)) + slideOutVertically(targetOffsetY = { it }, animationSpec = tween(350, easing = androidx.compose.animation.core.FastOutSlowInEasing))
                             ) {
-                                Surface(
-                                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.98f),
-                                    tonalElevation = 4.dp,
-                                    shadowElevation = 8.dp,
-                                    border = BorderStroke(
-                                        1.dp,
-                                        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f)
-                                    ),
-                                    modifier = Modifier.fillMaxWidth()
+                                val isDarkBar = MaterialTheme.colorScheme.background.luminance() < 0.5f
+                                val fabBgColor = if (isDarkBar) MintAccent else NavyHeader
+                                val fabIconColor = if (isDarkBar) MintOnAccent else Color.White
+                                val fabHaloColor = MaterialTheme.colorScheme.background
+
+                                // Outer Box encloses the protruding top 18.dp of the center FAB so touch hit-testing is never clipped
+                                Box(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    contentAlignment = Alignment.BottomCenter
                                 ) {
-                                    Row(
+                                    Surface(
+                                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.98f),
+                                        tonalElevation = 4.dp,
+                                        shadowElevation = 10.dp,
+                                        border = BorderStroke(
+                                            1.dp,
+                                            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f)
+                                        ),
                                         modifier = Modifier
-                                            .navigationBarsPadding()
-                                            .height(66.dp)
                                             .fillMaxWidth()
-                                            .padding(horizontal = 8.dp, vertical = 4.dp),
-                                        horizontalArrangement = Arrangement.SpaceEvenly,
-                                        verticalAlignment = Alignment.CenterVertically
+                                            .padding(top = 18.dp)
                                     ) {
-                                        NavigationTabItem(
-                                            selected = currentScreen == Screen.HOME,
-                                            icon = Lucide.House,
-                                            label = "Home",
-                                            onClick = { currentScreen = Screen.HOME }
-                                        )
+                                        Row(
+                                            modifier = Modifier
+                                                .navigationBarsPadding()
+                                                .height(66.dp)
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 6.dp, vertical = 4.dp),
+                                            horizontalArrangement = Arrangement.SpaceEvenly,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            NavigationTabItem(
+                                                selected = currentScreen == Screen.HOME,
+                                                icon = Lucide.House,
+                                                label = "Home",
+                                                onClick = { currentScreen = Screen.HOME }
+                                            )
 
-                                        NavigationTabItem(
-                                            selected = currentScreen == Screen.BUDGET || currentScreen == Screen.INCOME,
-                                            icon = Lucide.CircleDollarSign,
-                                            label = "Budget",
-                                            onClick = { currentScreen = Screen.BUDGET }
-                                        )
+                                            NavigationTabItem(
+                                                selected = currentScreen == Screen.BUDGET || currentScreen == Screen.INCOME,
+                                                icon = Lucide.CircleDollarSign,
+                                                label = "Budget",
+                                                onClick = { currentScreen = Screen.BUDGET }
+                                            )
 
-                                        NavigationTabItem(
-                                            selected = currentScreen == Screen.CALENDAR,
-                                            icon = Lucide.Calendar,
-                                            label = "Calendar",
-                                            onClick = { currentScreen = Screen.CALENDAR }
-                                        )
+                                            // Dedicated symmetrical center cradle for the elevated Quick-Add FAB
+                                            Spacer(modifier = Modifier.width(74.dp))
 
-                                        NavigationTabItem(
-                                            selected = currentScreen == Screen.TRANSACTIONS,
-                                            icon = Lucide.ArrowLeftRight,
-                                            label = "Transactions",
-                                            onClick = { currentScreen = Screen.TRANSACTIONS }
-                                        )
+                                            NavigationTabItem(
+                                                selected = currentScreen == Screen.CALENDAR,
+                                                icon = Lucide.Calendar,
+                                                label = "Calendar",
+                                                onClick = { currentScreen = Screen.CALENDAR }
+                                            )
+
+                                            NavigationTabItem(
+                                                selected = currentScreen == Screen.TRANSACTIONS,
+                                                icon = Lucide.ArrowLeftRight,
+                                                label = "Transactions",
+                                                onClick = { currentScreen = Screen.TRANSACTIONS }
+                                            )
+                                        }
+                                    }
+
+                                    // Centered Cradle FAB (56.dp touch target + 4.dp visual separation halo)
+                                    Box(
+                                        modifier = Modifier
+                                            .align(Alignment.TopCenter)
+                                            .size(64.dp)
+                                            .clip(CircleShape)
+                                            .background(fabHaloColor)
+                                            .padding(4.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        FloatingActionButton(
+                                            onClick = {
+                                                editingTransaction = null
+                                                showTransactionEditSheet = true
+                                            },
+                                            shape = CircleShape,
+                                            containerColor = fabBgColor,
+                                            contentColor = fabIconColor,
+                                            elevation = FloatingActionButtonDefaults.elevation(
+                                                defaultElevation = 6.dp,
+                                                pressedElevation = 10.dp
+                                            ),
+                                            modifier = Modifier
+                                                .fillMaxSize()
+                                                .border(
+                                                    width = if (isDarkBar) 0.dp else 1.dp,
+                                                    color = if (isDarkBar) Color.Transparent else MintAccent.copy(alpha = 0.35f),
+                                                    shape = CircleShape
+                                                )
+                                        ) {
+                                            Icon(
+                                                imageVector = Lucide.Plus,
+                                                contentDescription = "Quick Add Transaction",
+                                                tint = fabIconColor,
+                                                modifier = Modifier.size(26.dp)
+                                            )
+                                        }
                                     }
                                 }
                             }

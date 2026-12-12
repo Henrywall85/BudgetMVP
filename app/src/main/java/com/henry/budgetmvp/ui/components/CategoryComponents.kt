@@ -35,8 +35,11 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -1003,151 +1006,160 @@ fun ItemDetailSheet(
 
         CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
             Box(modifier = Modifier.fillMaxSize().imePadding()) {
-                LazyColumn(
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(bottom = 120.dp)
-                ) {
-                    // 1. Top Emerald Banner with Back Button
-                    item {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(115.dp)
-                                .background(Color(0xFF059669))
-                                .statusBarsPadding()
-                                .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 12.dp)
+                Column(modifier = Modifier.fillMaxSize()) {
+                    // 1. Fixed Midnight Navy Top Bar (stays pinned above scroll so content never collides with status bar)
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(NavyHeader)
+                            .statusBarsPadding()
+                            .padding(start = 12.dp, end = 16.dp, top = 8.dp, bottom = 12.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                IconButton(onClick = onDismiss, modifier = Modifier.size(36.dp)) {
-                                    Icon(
-                                        imageVector = Lucide.ChevronLeft,
-                                        contentDescription = "Back",
-                                        tint = Color.White,
-                                        modifier = Modifier.size(24.dp)
-                                    )
-                                }
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text(
-                                    text = "BUDGET ITEM",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    color = Color.White.copy(alpha = 0.85f)
+                            IconButton(onClick = onDismiss, modifier = Modifier.size(36.dp)) {
+                                Icon(
+                                    imageVector = Lucide.ChevronLeft,
+                                    contentDescription = "Back",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(24.dp)
                                 )
                             }
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "BUDGET ITEM",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Black,
+                                color = Color.White,
+                                letterSpacing = 0.8.sp
+                            )
                         }
                     }
 
-                    // 2. Overlapping Avatar & Hero Title / Remaining Balance
-                    item {
-                        Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp)) {
-                            // Circular Overlapping Avatar
+                    LazyColumn(
+                        modifier = Modifier.weight(1f).fillMaxWidth(),
+                        contentPadding = PaddingValues(top = 16.dp, bottom = 120.dp)
+                    ) {
+                        // 2. Hero Item Summary Card (Midnight Navy + Mint)
+                        item {
                             Box(
                                 modifier = Modifier
-                                    .offset(y = (-28).dp)
-                                    .size(64.dp)
-                                    .clip(CircleShape)
-                                    .background(Color.White)
-                                    .border(
-                                        BorderStroke(
-                                            3.dp,
-                                            if (isOverspent) Color(0xFFDC2626) else Color(0xFF059669)
-                                        ),
-                                        shape = CircleShape
-                                    ),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    imageVector = if (item.rollover) Lucide.PiggyBank else Lucide.DollarSign,
-                                    contentDescription = null,
-                                    tint = if (isOverspent) Color(0xFFDC2626) else if (item.rollover) Color(0xFF0D9488) else Color(0xFF059669),
-                                    modifier = Modifier.size(28.dp)
-                                )
-                            }
-
-                            // Title & Remaining Balance Row
-                            Row(
-                                modifier = Modifier.fillMaxWidth().offset(y = (-16).dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.Top
-                            ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    if (!isRenamingItem) {
-                                        Text(
-                                            text = itemNameState,
-                                            style = MaterialTheme.typography.headlineSmall,
-                                            fontWeight = FontWeight.Black,
-                                            color = MaterialTheme.colorScheme.onBackground,
-                                            modifier = Modifier.clickable { isRenamingItem = true }
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp)
+                                    .padding(bottom = 16.dp)
+                                    .clip(RoundedCornerShape(20.dp))
+                                    .background(
+                                        brush = Brush.radialGradient(
+                                            colors = listOf(NavyCardGlow, NavyCardSurface),
+                                            center = Offset(420f, 120f),
+                                            radius = 580f
                                         )
-                                    } else {
-                                        BasicTextField(
-                                            value = nameTextFieldValue,
-                                            onValueChange = { nameTextFieldValue = it },
-                                            modifier = Modifier
-                                                .fillMaxWidth(0.9f)
-                                                .focusRequester(nameFocusRequester),
-                                            textStyle = MaterialTheme.typography.headlineSmall.copy(
-                                                fontWeight = FontWeight.Black,
-                                                color = MaterialTheme.colorScheme.onBackground
-                                            ),
-                                            keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words, imeAction = ImeAction.Done),
-                                            keyboardActions = KeyboardActions(onDone = {
-                                                val newName = nameTextFieldValue.text.trim()
-                                                if (newName.isNotBlank()) {
-                                                    itemNameState = newName
-                                                    onUpdateName(newName)
-                                                }
-                                                isRenamingItem = false
-                                            }),
-                                            cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                                            singleLine = true
-                                        )
-                                    }
-                                    Spacer(modifier = Modifier.height(4.dp))
+                                    )
+                                    .border(1.dp, NavyCardBorder, RoundedCornerShape(20.dp))
+                                    .padding(18.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
-                                        modifier = Modifier.padding(vertical = 2.dp)
+                                        modifier = Modifier.weight(1f).padding(end = 12.dp)
                                     ) {
-                                        Text(
-                                            text = "$${"%,.2f".format(spentAmount)} spent of ",
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            fontWeight = FontWeight.Bold,
-                                            color = MaterialTheme.colorScheme.onSurface
-                                        )
-                                        Surface(
-                                            color = Color(0xFF0284C7).copy(alpha = 0.12f),
-                                            shape = RoundedCornerShape(6.dp)
+                                        Box(
+                                            modifier = Modifier
+                                                .size(46.dp)
+                                                .clip(CircleShape)
+                                                .background(
+                                                    if (isOverspent) CoralSoft.copy(alpha = 0.16f)
+                                                    else MintAccent.copy(alpha = 0.16f)
+                                                )
+                                                .border(
+                                                    BorderStroke(
+                                                        1.5.dp,
+                                                        if (isOverspent) CoralSoft else MintAccent
+                                                    ),
+                                                    shape = CircleShape
+                                                ),
+                                            contentAlignment = Alignment.Center
                                         ) {
+                                            Icon(
+                                                imageVector = if (item.rollover) Lucide.PiggyBank else Lucide.DollarSign,
+                                                contentDescription = null,
+                                                tint = if (isOverspent) CoralSoft else MintAccent,
+                                                modifier = Modifier.size(22.dp)
+                                            )
+                                        }
+                                        Spacer(modifier = Modifier.width(12.dp))
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            if (!isRenamingItem) {
+                                                Text(
+                                                    text = itemNameState,
+                                                    style = MaterialTheme.typography.titleLarge,
+                                                    fontWeight = FontWeight.Black,
+                                                    color = Color.White,
+                                                    maxLines = 2,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.clickable { isRenamingItem = true }
+                                                )
+                                            } else {
+                                                BasicTextField(
+                                                    value = nameTextFieldValue,
+                                                    onValueChange = { nameTextFieldValue = it },
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .focusRequester(nameFocusRequester),
+                                                    textStyle = MaterialTheme.typography.titleLarge.copy(
+                                                        fontWeight = FontWeight.Black,
+                                                        color = Color.White
+                                                    ),
+                                                    keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words, imeAction = ImeAction.Done),
+                                                    keyboardActions = KeyboardActions(onDone = {
+                                                        val newName = nameTextFieldValue.text.trim()
+                                                        if (newName.isNotBlank()) {
+                                                            itemNameState = newName
+                                                            onUpdateName(newName)
+                                                        }
+                                                        isRenamingItem = false
+                                                    }),
+                                                    cursorBrush = SolidColor(MintAccent),
+                                                    singleLine = true
+                                                )
+                                            }
+                                            Spacer(modifier = Modifier.height(4.dp))
                                             Text(
-                                                text = "$${"%,.2f".format(targetAmountState)}",
-                                                style = MaterialTheme.typography.bodyMedium,
-                                                fontWeight = FontWeight.Black,
-                                                color = Color(0xFF0284C7),
-                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                text = "$${"%,.2f".format(spentAmount)} spent of $${"%,.2f".format(targetAmountState)}",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = NavyTextMuted,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
                                             )
                                         }
                                     }
-                                }
 
-                                Column(horizontalAlignment = Alignment.End) {
-                                    Text(
-                                        text = if (item.rollover) "Fund Balance" else "Remaining",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                    Text(
-                                        text = "$${"%,.2f".format(remaining)}",
-                                        style = MaterialTheme.typography.headlineSmall,
-                                        fontWeight = FontWeight.Black,
-                                        color = if (isOverspent) Color(0xFFDC2626) else if (item.rollover) Color(0xFF0D9488) else Color(0xFF059669)
-                                    )
+                                    Column(horizontalAlignment = Alignment.End) {
+                                        Text(
+                                            text = if (item.rollover) "FUND BALANCE" else "REMAINING",
+                                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                            color = NavyTextMuted,
+                                            letterSpacing = 0.5.sp
+                                        )
+                                        Text(
+                                            text = if (remaining < 0) "-$${"%,.2f".format(-remaining)}" else "$${"%,.2f".format(remaining)}",
+                                            style = MaterialTheme.typography.titleLarge,
+                                            fontWeight = FontWeight.Black,
+                                            color = if (isOverspent) CoralSoft else MintAccent,
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                    }
                                 }
                             }
                         }
-                    }
 
                     // 2b. Savings Fund Progress Card (when Rollover Fund is enabled)
                     if (item.rollover) {
@@ -1543,7 +1555,12 @@ fun ItemDetailSheet(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.SpaceBetween
                                 ) {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .padding(end = 12.dp)
+                                    ) {
                                         Box(
                                             modifier = Modifier
                                                 .size(40.dp)
@@ -1552,22 +1569,50 @@ fun ItemDetailSheet(
                                             contentAlignment = Alignment.Center
                                         ) {
                                             Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                                Text(monthStr, style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp), color = Color(0xFF94A3B8))
-                                                Text(dayStr, style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.sp), fontWeight = FontWeight.Bold, color = Color(0xFF94A3B8))
+                                                Text(
+                                                    text = monthStr,
+                                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
+                                                    color = Color(0xFF94A3B8),
+                                                    lineHeight = 10.sp
+                                                )
+                                                Text(
+                                                    text = dayStr,
+                                                    style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.sp),
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = Color(0xFF94A3B8),
+                                                    lineHeight = 13.sp
+                                                )
                                             }
                                         }
-                                        Spacer(modifier = Modifier.width(14.dp))
-                                        Text(
-                                            text = if (tx.merchant.isNotBlank()) tx.merchant else item.name,
-                                            fontWeight = FontWeight.Bold,
-                                            style = MaterialTheme.typography.bodyLarge
-                                        )
+                                        Spacer(modifier = Modifier.width(12.dp))
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = if (tx.merchant.isNotBlank()) tx.merchant else item.name,
+                                                fontWeight = FontWeight.Bold,
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                color = MaterialTheme.colorScheme.onSurface,
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            if (tx.note.isNotBlank()) {
+                                                Text(
+                                                    text = tx.note,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                        }
                                     }
 
                                     Text(
                                         text = "-$${"%,.2f".format(tx.amount)}",
-                                        fontWeight = FontWeight.Bold,
-                                        style = MaterialTheme.typography.bodyLarge
+                                        fontWeight = FontWeight.Black,
+                                        style = MaterialTheme.typography.bodyLarge,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        softWrap = false
                                     )
                                 }
                                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f))
@@ -1577,7 +1622,7 @@ fun ItemDetailSheet(
                         // "Planned This Month" virtual entry
                         if (targetAmountState > 0) {
                             item {
-                                val monthStr = try { LocalDate.now().format(DateTimeFormatter.ofPattern("MMM")) } catch (_: Exception) { "M" }
+                                val monthStr = try { currentDate.format(DateTimeFormatter.ofPattern("MMM")) } catch (_: Exception) { "M" }
                                 Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
                                     Row(
                                         modifier = Modifier
@@ -1586,33 +1631,42 @@ fun ItemDetailSheet(
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.SpaceBetween
                                     ) {
-                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .padding(end = 12.dp)
+                                        ) {
                                             Box(
                                                 modifier = Modifier
                                                     .size(40.dp)
                                                     .clip(CircleShape)
-                                                    .border(BorderStroke(1.2.dp, Color(0xFF059669).copy(alpha = 0.5f)), shape = CircleShape),
+                                                    .border(BorderStroke(1.2.dp, BrandEmerald.copy(alpha = 0.55f)), shape = CircleShape),
                                                 contentAlignment = Alignment.Center
                                             ) {
                                                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                                    Text(monthStr, style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp), color = Color(0xFF059669))
-                                                    Text("1", style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.sp), fontWeight = FontWeight.Bold, color = Color(0xFF059669))
+                                                    Text(monthStr, style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp), color = BrandEmerald, lineHeight = 10.sp)
+                                                    Text("1", style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.sp), fontWeight = FontWeight.Bold, color = BrandEmerald, lineHeight = 13.sp)
                                                 }
                                             }
-                                            Spacer(modifier = Modifier.width(14.dp))
+                                            Spacer(modifier = Modifier.width(12.dp))
                                             Text(
                                                 text = "Planned This Month",
                                                 fontWeight = FontWeight.Bold,
-                                                style = MaterialTheme.typography.bodyLarge,
-                                                color = Color(0xFF059669)
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                color = BrandEmerald,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
                                             )
                                         }
 
                                         Text(
                                             text = "+$${"%,.2f".format(targetAmountState)}",
-                                            fontWeight = FontWeight.Bold,
+                                            fontWeight = FontWeight.Black,
                                             style = MaterialTheme.typography.bodyLarge,
-                                            color = Color(0xFF059669)
+                                            color = BrandEmerald,
+                                            maxLines = 1,
+                                            softWrap = false
                                         )
                                     }
                                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f))
@@ -1644,17 +1698,19 @@ fun ItemDetailSheet(
                         }
                         Spacer(modifier = Modifier.height(40.dp))
                     }
+                    }
                 }
 
-                // 6. Floating Action Button (Quick Add for this item)
+                // 6. Floating Action Button (Quick Add for this item, clears Android nav bar)
                 if (!editMode) {
                     FloatingActionButton(
                         onClick = onAddTransaction,
                         modifier = Modifier
                             .align(Alignment.BottomEnd)
-                            .padding(24.dp),
-                        containerColor = Color(0xFF059669),
-                        contentColor = Color.White,
+                            .navigationBarsPadding()
+                            .padding(20.dp),
+                        containerColor = MintAccent,
+                        contentColor = MintOnAccent,
                         shape = CircleShape
                     ) {
                         Icon(Lucide.Plus, contentDescription = "Add Transaction", modifier = Modifier.size(24.dp))

@@ -32,10 +32,15 @@ import com.composables.icons.lucide.*
 import com.henry.budgetmvp.data.BudgetTransaction
 import com.henry.budgetmvp.data.CategoryWithItems
 import com.henry.budgetmvp.data.EnvelopeItem
+import com.henry.budgetmvp.data.PayeeRule
 import com.henry.budgetmvp.data.TransactionSource
 import com.henry.budgetmvp.data.TransactionType
+import com.henry.budgetmvp.ui.components.RecurringBillScannerSheet
 import com.henry.budgetmvp.ui.theme.*
 import com.henry.budgetmvp.util.BankBalanceSummary
+import com.henry.budgetmvp.util.BillOccurrence
+import com.henry.budgetmvp.util.BillScheduleUtils
+import com.henry.budgetmvp.util.DetectedRecurringBill
 import com.henry.budgetmvp.util.calculatePayDaysForMonth
 import java.time.LocalDate
 import java.time.YearMonth
@@ -45,7 +50,7 @@ import java.time.temporal.ChronoUnit
 import java.util.Locale
 
 sealed class CalendarEventEntry(open val dayOfMonth: Int) {
-    data class BillEntry(val item: EnvelopeItem) : CalendarEventEntry(item.dueDay ?: 1)
+    data class BillEntry(val occurrence: BillOccurrence) : CalendarEventEntry(occurrence.dayOfMonth)
     data class PaydayEntry(
         val sourceName: String,
         val paydayNum: Int,
@@ -61,32 +66,51 @@ sealed class CalendarEventEntry(open val dayOfMonth: Int) {
 fun CalendarScreen(
     categoriesWithItems: List<CategoryWithItems>,
     filteredTransactions: List<BudgetTransaction>,
+    allTransactions: List<BudgetTransaction> = filteredTransactions,
+    payeeRules: List<PayeeRule> = emptyList(),
     streams: List<com.henry.budgetmvp.data.IncomeStream> = emptyList(),
     currentDate: LocalDate,
     checkingBuffer: Double = 0.0,
     bankBalanceSummary: BankBalanceSummary? = null,
     onOpenReconcile: () -> Unit = {},
+    onApplyRecurringBills: (List<DetectedRecurringBill>) -> Unit = {},
     onUpdateCheckingBuffer: (Double) -> Unit = {},
     onPreviousMonth: () -> Unit,
     onNextMonth: () -> Unit,
+    onJumpToCurrentMonth: () -> Unit = {},
     onEditItem: (EnvelopeItem) -> Unit,
     onMarkPaid: (EnvelopeItem, Double) -> Unit,
 ) {
     var calendarViewMode by remember { mutableIntStateOf(0) } // 0: Calendar Grid, 1: Paycheck Planner
     var itemToMarkPaid by remember { mutableStateOf<EnvelopeItem?>(null) }
     var showEditBufferSheet by remember { mutableStateOf(false) }
+    var showRecurringScannerSheet by remember { mutableStateOf(false) }
+
+    val currentYearMonthGlobal = remember(currentDate) { YearMonth.from(currentDate) }
 
     val allItemsWithDueDates = remember(categoriesWithItems) {
-        categoriesWithItems.flatMap { it.items }.filter { it.dueDay != null }
+        categoriesWithItems.flatMap { it.items }.filter { BillScheduleUtils.hasSchedule(it) }
     }
 
-    // Match spent by itemId OR matching Merchant name
+    val monthBillOccurrences = remember(allItemsWithDueDates, currentYearMonthGlobal) {
+        allItemsWithDueDates
+            .flatMap { item -> BillScheduleUtils.getOccurrencesForMonth(item, currentYearMonthGlobal) }
+            .sortedWith(compareBy<BillOccurrence> { it.dayOfMonth }.thenBy { it.item.name })
+    }
+
+    // Per-occurrence paid tracking so paying Dec 11 mortgage doesn't mark Dec 25 paid (and vice versa)
+    val paidByOccurrenceKey = remember(monthBillOccurrences, filteredTransactions) {
+        BillScheduleUtils.paidAmountForOccurrences(monthBillOccurrences, filteredTransactions)
+    }
+
+    // Total monthly spent per item (still used for the "Log Bill Payment" fallback dialog)
     val spentByItemId = remember(filteredTransactions, allItemsWithDueDates) {
         val map = mutableMapOf<String, Double>()
         allItemsWithDueDates.forEach { item ->
             val totalSpent = filteredTransactions.asSequence()
                 .filter { tx ->
-                    tx.type == TransactionType.EXPENSE && (
+                    tx.type == TransactionType.EXPENSE &&
+                        !TransactionSource.isBalanceOnly(tx) && (
                         tx.itemId == item.id ||
                         (tx.merchant.isNotBlank() && tx.merchant.trim().equals(item.name.trim(), ignoreCase = true))
                     )
@@ -98,6 +122,7 @@ fun CalendarScreen(
     }
 
     val today = LocalDate.now()
+    val isPastMonth = remember(currentYearMonthGlobal) { currentYearMonthGlobal.isBefore(YearMonth.now()) }
 
     Column(
         modifier = Modifier
@@ -140,33 +165,126 @@ fun CalendarScreen(
         ) {
             Spacer(modifier = Modifier.height(12.dp))
 
-            // --- MODE SWITCHER (Matches BudgetScreen Navy Pill Strip) ---
+            if (isPastMonth) {
+                val closedMonthLabel = currentDate.format(DateTimeFormatter.ofPattern("MMMM yyyy"))
+                val currentRealMonthShort = today.format(DateTimeFormatter.ofPattern("MMM"))
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 12.dp),
+                    shape = RoundedCornerShape(14.dp),
+                    color = Color(0xFFF59E0B).copy(alpha = 0.14f),
+                    border = BorderStroke(1.dp, Color(0xFFF59E0B).copy(alpha = 0.45f))
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            modifier = Modifier.weight(1f).padding(end = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Lucide.History,
+                                contentDescription = null,
+                                tint = Color(0xFFD97706),
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Column {
+                                Text(
+                                    text = "Viewing Past Month",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = "$closedMonthLabel is closed.",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                        Surface(
+                            onClick = onJumpToCurrentMonth,
+                            shape = RoundedCornerShape(10.dp),
+                            color = NavyCardSurface
+                        ) {
+                            Text(
+                                text = "Back to $currentRealMonthShort",
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = MintAccent
+                            )
+                        }
+                    }
+                }
+            }
+
+            // --- MODE SWITCHER + READ-ONLY BILL SCANNER PILL ---
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(bottom = 14.dp)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f))
-                    .padding(3.dp),
-                horizontalArrangement = Arrangement.spacedBy(3.dp)
+                    .padding(bottom = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                val modes = listOf("Calendar Grid", "Paycheck Planner")
-                modes.forEachIndexed { index, label ->
-                    val selected = calendarViewMode == index
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .clip(RoundedCornerShape(9.dp))
-                            .background(if (selected) NavyCardSurface else Color.Transparent)
-                            .clickable { calendarViewMode = index }
-                            .padding(vertical = 8.dp),
-                        contentAlignment = Alignment.Center
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f))
+                        .padding(3.dp),
+                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                ) {
+                    val modes = listOf("Calendar Grid", "Paycheck Planner")
+                    modes.forEachIndexed { index, label ->
+                        val selected = calendarViewMode == index
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(9.dp))
+                                .background(if (selected) NavyCardSurface else Color.Transparent)
+                                .clickable { calendarViewMode = index }
+                                .padding(vertical = 8.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = label,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                color = if (selected) Color.White else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+
+                Surface(
+                    onClick = { showRecurringScannerSheet = true },
+                    shape = RoundedCornerShape(12.dp),
+                    color = NavyCardSurface,
+                    border = BorderStroke(1.dp, MintAccent.copy(alpha = 0.5f))
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
+                        Icon(
+                            imageVector = Lucide.FileSearch,
+                            contentDescription = "Scan Statements for Recurring Bills",
+                            tint = MintAccent,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Spacer(modifier = Modifier.width(5.dp))
                         Text(
-                            text = label,
+                            text = "Scan Bills",
                             style = MaterialTheme.typography.labelSmall,
-                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                            color = if (selected) Color.White else MaterialTheme.colorScheme.onSurfaceVariant
+                            fontWeight = FontWeight.Bold,
+                            color = Color.White
                         )
                     }
                 }
@@ -178,15 +296,15 @@ fun CalendarScreen(
             val daysInMonth = yearMonth.lengthOfMonth()
             val firstDayOfWeek = yearMonth.atDay(1).dayOfWeek.value % 7
             var selectedDay by remember { mutableStateOf<Int?>(null) }
-            val itemsByDueDay = remember(allItemsWithDueDates) {
-                allItemsWithDueDates.groupBy { it.dueDay }
+            val occurrencesByDay = remember(monthBillOccurrences) {
+                monthBillOccurrences.groupBy { it.dayOfMonth }
             }
             val isCurrentMonth = today.year == currentDate.year && today.month == currentDate.month
 
-            val totalBillsAmount = allItemsWithDueDates.sumOf { it.targetAmount }
-            val totalPaidAmount = allItemsWithDueDates.sumOf { item ->
-                val spent = spentByItemId[item.id] ?: 0.0
-                spent.coerceAtMost(item.targetAmount)
+            val totalBillsAmount = monthBillOccurrences.sumOf { it.expectedAmount }
+            val totalPaidAmount = monthBillOccurrences.sumOf { occ ->
+                val paid = paidByOccurrenceKey[occ.occurrenceKey] ?: 0.0
+                paid.coerceAtMost(occ.expectedAmount)
             }
 
             // Calculate monthly paydays & actual/planned income entries
@@ -428,10 +546,10 @@ fun CalendarScreen(
                                                     else -> Color.White
                                                 }
                                             )
-                                            val itemsOnDay = itemsByDueDay[day] ?: emptyList()
+                                            val occsOnDay = occurrencesByDay[day] ?: emptyList()
                                             val paydaysOnDay = paydaysByDay[day] ?: emptyList()
 
-                                            if (paydaysOnDay.isNotEmpty() || itemsOnDay.isNotEmpty()) {
+                                            if (paydaysOnDay.isNotEmpty() || occsOnDay.isNotEmpty()) {
                                                 Row(
                                                     horizontalArrangement = Arrangement.spacedBy(2.dp),
                                                     verticalAlignment = Alignment.CenterVertically
@@ -444,8 +562,8 @@ fun CalendarScreen(
                                                                 .background(if (isSelectedDay) MintOnAccent else MintAccent)
                                                         )
                                                     }
-                                                    if (itemsOnDay.isNotEmpty()) {
-                                                        val statusColor = getCombinedStatusColor(itemsOnDay, spentByItemId, today, currentDate)
+                                                    if (occsOnDay.isNotEmpty()) {
+                                                        val statusColor = getCombinedOccurrenceStatusColor(occsOnDay, paidByOccurrenceKey, today, currentDate)
                                                         Box(
                                                             modifier = Modifier
                                                                 .size(4.dp)
@@ -466,9 +584,9 @@ fun CalendarScreen(
 
             Spacer(modifier = Modifier.height(16.dp))
 
-            val filteredTimelineEntries = remember(allItemsWithDueDates, monthlyPaydayEntries, selectedDay) {
+            val filteredTimelineEntries = remember(monthBillOccurrences, monthlyPaydayEntries, selectedDay) {
                 val allEntries = mutableListOf<CalendarEventEntry>()
-                allItemsWithDueDates.forEach { allEntries.add(CalendarEventEntry.BillEntry(it)) }
+                monthBillOccurrences.forEach { allEntries.add(CalendarEventEntry.BillEntry(it)) }
                 allEntries.addAll(monthlyPaydayEntries)
 
                 val list = if (selectedDay == null) allEntries
@@ -543,17 +661,18 @@ fun CalendarScreen(
                         items = filteredTimelineEntries,
                         key = { entry ->
                             when (entry) {
-                                is CalendarEventEntry.BillEntry -> "bill_${entry.item.id}"
+                                is CalendarEventEntry.BillEntry -> "bill_${entry.occurrence.occurrenceKey}"
                                 is CalendarEventEntry.PaydayEntry -> "payday_${entry.sourceName}_${entry.paydayNum}"
                             }
                         }
                     ) { entry ->
                         when (entry) {
                             is CalendarEventEntry.BillEntry -> {
-                                val item = entry.item
-                                val spent = spentByItemId[item.id] ?: 0.0
-                                val isFunded = spent > 0.001
-                                val urgencyColor = getItemStatusColor(item, spent, today, currentDate)
+                                val occ = entry.occurrence
+                                val item = occ.item
+                                val paid = paidByOccurrenceKey[occ.occurrenceKey] ?: 0.0
+                                val isFunded = paid > 0.001
+                                val urgencyColor = getOccurrenceStatusColor(occ, paid, today, currentDate)
                                 Surface(
                                     onClick = { onEditItem(item) },
                                     modifier = Modifier.fillMaxWidth(),
@@ -570,12 +689,18 @@ fun CalendarScreen(
                                             Box(modifier = Modifier.size(10.dp).clip(CircleShape).background(urgencyColor))
                                             Spacer(modifier = Modifier.width(12.dp))
                                             Column {
-                                                Text(item.name, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.bodyLarge, color = Color.White)
+                                                Text(
+                                                    text = if (occ.totalOccurrencesInMonth > 1) {
+                                                        "${item.name} (${occ.occurrenceIndex}/${occ.totalOccurrencesInMonth})"
+                                                    } else item.name,
+                                                    fontWeight = FontWeight.Bold,
+                                                    style = MaterialTheme.typography.bodyLarge,
+                                                    color = Color.White
+                                                )
                                                 Spacer(modifier = Modifier.height(3.dp))
                                                 Surface(
                                                     color = when {
                                                         isFunded -> MintAccent.copy(alpha = 0.16f)
-                                                        urgencyColor == CoralSoft -> CoralSoft.copy(alpha = 0.16f)
                                                         else -> Color(0xFFF59E0B).copy(alpha = 0.16f)
                                                     },
                                                     shape = RoundedCornerShape(6.dp)
@@ -583,14 +708,13 @@ fun CalendarScreen(
                                                     Text(
                                                         text = when {
                                                             isFunded -> "PAID"
-                                                            urgencyColor == CoralSoft -> "OVERDUE"
-                                                            else -> "DUE DAY ${item.dueDay}${getOrdinalSuffix(item.dueDay ?: 0)}"
+                                                            urgencyColor == CoralSoft -> "PENDING"
+                                                            else -> "DUE DAY ${occ.dayOfMonth}${getOrdinalSuffix(occ.dayOfMonth)}"
                                                         },
                                                         style = MaterialTheme.typography.labelSmall,
                                                         fontWeight = FontWeight.Bold,
                                                         color = when {
                                                             isFunded -> MintAccent
-                                                            urgencyColor == CoralSoft -> CoralSoft
                                                             else -> Color(0xFFFBBF24)
                                                         },
                                                         modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
@@ -601,14 +725,14 @@ fun CalendarScreen(
 
                                         Row(verticalAlignment = Alignment.CenterVertically) {
                                             Text(
-                                                text = "$${"%,.2f".format(item.targetAmount)}",
+                                                text = "$${"%,.2f".format(occ.expectedAmount)}",
                                                 fontWeight = FontWeight.Black,
                                                 style = MaterialTheme.typography.titleMedium,
                                                 color = Color.White
                                             )
                                             Spacer(modifier = Modifier.width(8.dp))
                                             IconButton(
-                                                onClick = { onMarkPaid(item, item.targetAmount) },
+                                                onClick = { onMarkPaid(item, occ.expectedAmount) },
                                                 colors = IconButtonDefaults.filledIconButtonColors(
                                                     containerColor = if (isFunded) MintAccent.copy(alpha = 0.2f) else NavyTrack
                                                 )
@@ -761,11 +885,10 @@ fun CalendarScreen(
                     )
                 }
             } else if (activeBucket != null) {
-                val assignedBills = remember(allItemsWithDueDates, activeBucket) {
-                    allItemsWithDueDates.filter { item ->
-                        val due = item.dueDay ?: 1
-                        due in activeBucket.periodStartDay..activeBucket.periodEndDay
-                    }.sortedBy { it.dueDay }
+                val assignedBills = remember(monthBillOccurrences, activeBucket) {
+                    monthBillOccurrences.filter { occ ->
+                        occ.dayOfMonth in activeBucket.periodStartDay..activeBucket.periodEndDay
+                    }.sortedBy { it.dayOfMonth }
                 }
                 val hasSyncedBank = bankBalanceSummary != null &&
                     (bankBalanceSummary.hasEverReconciled || bankBalanceSummary.hasStartingBalance)
@@ -785,10 +908,17 @@ fun CalendarScreen(
                     }
                 }
 
-                val totalAssignedBills = assignedBills.sumOf { it.targetAmount }
-                val totalRemainingUnpaidBills = assignedBills.sumOf { item ->
-                    val spent = spentByItemId[item.id] ?: 0.0
-                    (item.targetAmount - spent).coerceAtLeast(0.0)
+                // Per-occurrence unpaid cost: if this specific occurrence already has a matching payment
+                // (or >= 45% paid for variable/split bills), remaining unpaid cost for this period is $0.
+                fun remainingCostForOccurrence(occ: BillOccurrence): Double {
+                    val paid = paidByOccurrenceKey[occ.occurrenceKey] ?: 0.0
+                    val isPeriodPaid = occ.expectedAmount > 0.0 && paid >= occ.expectedAmount * 0.45
+                    return if (isPeriodPaid) 0.0 else (occ.expectedAmount - paid).coerceAtLeast(0.0)
+                }
+
+                val totalAssignedBills = assignedBills.sumOf { it.expectedAmount }
+                val totalRemainingUnpaidBills = assignedBills.sumOf { occ ->
+                    remainingCostForOccurrence(occ)
                 }
 
                 val startingCash = if (hasSyncedBank) {
@@ -804,28 +934,27 @@ fun CalendarScreen(
                 val overdraftRisk = projectedEndingBalance < -0.001
                 val isAtRisk = overdraftRisk || dipsIntoBuffer
 
-                // Compute running balance after each bill in chronological order
-                val runningBalances = remember(assignedBills, startingCash, hasSyncedBank, spentByItemId) {
+                // Compute running balance after each occurrence in chronological order
+                val runningBalances = remember(assignedBills, startingCash, hasSyncedBank, paidByOccurrenceKey) {
                     var running = startingCash
-                    assignedBills.map { item ->
+                    assignedBills.map { occ ->
                         val billCost = if (hasSyncedBank) {
-                            val spent = spentByItemId[item.id] ?: 0.0
-                            (item.targetAmount - spent).coerceAtLeast(0.0)
+                            remainingCostForOccurrence(occ)
                         } else {
-                            item.targetAmount
+                            occ.expectedAmount
                         }
                         running -= billCost
-                        item.id to running
+                        occ.occurrenceKey to running
                     }.toMap()
                 }
 
                 val isViewingCurrentMonth = today.year == currentDate.year && today.month == currentDate.month
                 val showTodayDivider = isViewingCurrentMonth && today.dayOfMonth in activeBucket.periodStartDay..activeBucket.periodEndDay
                 val billsBeforeToday = remember(assignedBills, showTodayDivider, today) {
-                    if (!showTodayDivider) emptyList() else assignedBills.filter { (it.dueDay ?: 1) < today.dayOfMonth }
+                    if (!showTodayDivider) emptyList() else assignedBills.filter { it.dayOfMonth < today.dayOfMonth }
                 }
                 val billsTodayAndAfter = remember(assignedBills, showTodayDivider, today) {
-                    if (!showTodayDivider) assignedBills else assignedBills.filter { (it.dueDay ?: 1) >= today.dayOfMonth }
+                    if (!showTodayDivider) assignedBills else assignedBills.filter { it.dayOfMonth >= today.dayOfMonth }
                 }
 
                 LazyColumn(
@@ -888,13 +1017,13 @@ fun CalendarScreen(
                                 }
                             }
 
-                            // Checking Buffer Cushion Pill (Tap to Edit)
+                            // Checking Buffer Cushion Pill (Midnight Navy — matches SYNCED BANK card)
                             Surface(
                                 onClick = { showEditBufferSheet = true },
                                 modifier = Modifier.weight(1f),
                                 shape = RoundedCornerShape(14.dp),
-                                color = MaterialTheme.colorScheme.surface,
-                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                                color = NavyCardSurface,
+                                border = BorderStroke(1.dp, NavyCardBorder)
                             ) {
                                 Column(
                                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
@@ -909,12 +1038,12 @@ fun CalendarScreen(
                                             text = "BUFFER CUSHION",
                                             style = MaterialTheme.typography.labelSmall,
                                             fontWeight = FontWeight.Bold,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            color = NavyTextMuted
                                         )
                                         Icon(
                                             imageVector = Lucide.Pencil,
                                             contentDescription = "Edit Buffer",
-                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            tint = MintAccent,
                                             modifier = Modifier.size(13.dp)
                                         )
                                     }
@@ -922,12 +1051,12 @@ fun CalendarScreen(
                                         text = "$${"%,.2f".format(checkingBuffer)}",
                                         style = MaterialTheme.typography.titleSmall,
                                         fontWeight = FontWeight.Black,
-                                        color = Color(0xFF059669)
+                                        color = MintAccent
                                     )
                                     Text(
                                         text = "Minimum safety floor",
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        color = NavyTextMuted
                                     )
                                 }
                             }
@@ -1078,14 +1207,14 @@ fun CalendarScreen(
                         }
                     } else {
                         if (billsBeforeToday.isNotEmpty()) {
-                            items(billsBeforeToday, key = { "past_${it.id}" }) { item ->
+                            items(billsBeforeToday, key = { "past_${it.occurrenceKey}" }) { occ ->
                                 PaycheckBillRow(
-                                    item = item,
-                                    spent = spentByItemId[item.id] ?: 0.0,
-                                    runningBalance = runningBalances[item.id] ?: 0.0,
+                                    occurrence = occ,
+                                    paid = paidByOccurrenceKey[occ.occurrenceKey] ?: 0.0,
+                                    runningBalance = runningBalances[occ.occurrenceKey] ?: 0.0,
                                     checkingBuffer = checkingBuffer,
-                                    onEditItem = { onEditItem(item) },
-                                    onMarkPaid = { onMarkPaid(item, item.targetAmount) }
+                                    onEditItem = { onEditItem(occ.item) },
+                                    onMarkPaid = { onMarkPaid(occ.item, occ.expectedAmount) }
                                 )
                             }
                         }
@@ -1126,20 +1255,33 @@ fun CalendarScreen(
                             }
                         }
 
-                        items(billsTodayAndAfter, key = { "upcoming_${it.id}" }) { item ->
+                        items(billsTodayAndAfter, key = { "upcoming_${it.occurrenceKey}" }) { occ ->
                             PaycheckBillRow(
-                                item = item,
-                                spent = spentByItemId[item.id] ?: 0.0,
-                                runningBalance = runningBalances[item.id] ?: 0.0,
+                                occurrence = occ,
+                                paid = paidByOccurrenceKey[occ.occurrenceKey] ?: 0.0,
+                                runningBalance = runningBalances[occ.occurrenceKey] ?: 0.0,
                                 checkingBuffer = checkingBuffer,
-                                onEditItem = { onEditItem(item) },
-                                onMarkPaid = { onMarkPaid(item, item.targetAmount) }
+                                onEditItem = { onEditItem(occ.item) },
+                                onMarkPaid = { onMarkPaid(occ.item, occ.expectedAmount) }
                             )
                         }
                     }
                 }
             }
         }
+    }
+
+    if (showRecurringScannerSheet) {
+        RecurringBillScannerSheet(
+            allTransactions = allTransactions,
+            categoriesWithItems = categoriesWithItems,
+            payeeRules = payeeRules,
+            onDismiss = { showRecurringScannerSheet = false },
+            onApplySelectedBills = { selectedBills ->
+                onApplyRecurringBills(selectedBills)
+                showRecurringScannerSheet = false
+            }
+        )
     }
 
     if (showEditBufferSheet) {
@@ -1216,8 +1358,13 @@ fun CalendarScreen(
 }
 }
 
-private fun getCombinedStatusColor(items: List<EnvelopeItem>, spentMap: Map<String, Double>, today: LocalDate, currentDate: LocalDate): Color {
-    val statuses = items.map { getItemStatusColor(it, spentMap[it.id] ?: 0.0, today, currentDate) }
+private fun getCombinedOccurrenceStatusColor(
+    occurrences: List<BillOccurrence>,
+    paidMap: Map<String, Double>,
+    today: LocalDate,
+    currentDate: LocalDate
+): Color {
+    val statuses = occurrences.map { getOccurrenceStatusColor(it, paidMap[it.occurrenceKey] ?: 0.0, today, currentDate) }
     return when {
         statuses.contains(CoralSoft) -> CoralSoft
         statuses.contains(Color(0xFFFBBF24)) -> Color(0xFFFBBF24)
@@ -1225,15 +1372,19 @@ private fun getCombinedStatusColor(items: List<EnvelopeItem>, spentMap: Map<Stri
     }
 }
 
-private fun getItemStatusColor(item: EnvelopeItem, spent: Double, today: LocalDate, currentDate: LocalDate): Color {
-    val dueDay = item.dueDay ?: return NavyTextMuted
-    val isFunded = spent > 0.001
+private fun getOccurrenceStatusColor(
+    occurrence: BillOccurrence,
+    paid: Double,
+    today: LocalDate,
+    currentDate: LocalDate
+): Color {
+    val isFunded = paid > 0.001
     if (isFunded) return MintAccent
     val isCurrentMonth = today.year == currentDate.year && today.month == currentDate.month
     if (!isCurrentMonth) {
         return if (currentDate.isBefore(today.withDayOfMonth(1))) CoralSoft else NavyTextMuted
     }
-    val daysUntil = dueDay - today.dayOfMonth
+    val daysUntil = occurrence.dayOfMonth - today.dayOfMonth
     return when {
         daysUntil < 0 -> CoralSoft
         daysUntil == 0 -> CoralSoft
@@ -1397,14 +1548,15 @@ private fun calculatePayPeriodDetails(
 
 @Composable
 private fun PaycheckBillRow(
-    item: EnvelopeItem,
-    spent: Double,
+    occurrence: BillOccurrence,
+    paid: Double,
     runningBalance: Double,
     checkingBuffer: Double,
     onEditItem: () -> Unit,
     onMarkPaid: () -> Unit
 ) {
-    val isFunded = spent > 0.001
+    val item = occurrence.item
+    val isFunded = paid > 0.001
     val dipsBelowBuffer = checkingBuffer > 0.0 && runningBalance < checkingBuffer - 0.001
     val isNegative = runningBalance < -0.001
     val balanceColor = when {
@@ -1435,7 +1587,7 @@ private fun PaycheckBillRow(
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
                 Surface(shape = RoundedCornerShape(8.dp), color = MintAccent.copy(alpha = 0.16f)) {
                     Text(
-                        "Day ${item.dueDay}",
+                        "Day ${occurrence.dayOfMonth}",
                         style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.Bold,
                         color = MintAccent,
@@ -1444,9 +1596,16 @@ private fun PaycheckBillRow(
                 }
                 Spacer(modifier = Modifier.width(12.dp))
                 Column {
-                    Text(item.name, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.bodyMedium, color = Color.White)
                     Text(
-                        text = if (isFunded) "✓ Paid ($${"%,.2f".format(spent)})" else "$${"%,.2f".format(spent)} of $${"%,.2f".format(item.targetAmount)}",
+                        text = if (occurrence.totalOccurrencesInMonth > 1) {
+                            "${item.name} (${occurrence.occurrenceIndex}/${occurrence.totalOccurrencesInMonth})"
+                        } else item.name,
+                        fontWeight = FontWeight.Bold,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = Color.White
+                    )
+                    Text(
+                        text = if (isFunded) "✓ Paid ($${"%,.2f".format(paid)})" else "$${"%,.2f".format(paid)} of $${"%,.2f".format(occurrence.expectedAmount)}",
                         style = MaterialTheme.typography.labelSmall,
                         color = if (isFunded) MintAccent else NavyTextMuted
                     )
@@ -1459,7 +1618,7 @@ private fun PaycheckBillRow(
                 }
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("$${"%,.2f".format(item.targetAmount)}", fontWeight = FontWeight.Black, style = MaterialTheme.typography.titleMedium, color = Color.White)
+                Text("$${"%,.2f".format(occurrence.expectedAmount)}", fontWeight = FontWeight.Black, style = MaterialTheme.typography.titleMedium, color = Color.White)
                 Spacer(modifier = Modifier.width(8.dp))
                 IconButton(
                     onClick = onMarkPaid,

@@ -63,6 +63,7 @@ fun BudgetScreen(
     categoriesWithItems: List<CategoryWithItems>,
     filteredTransactions: List<BudgetTransaction>,
     hasAnyBudgetData: Boolean,
+    forceShowBudget: Boolean = false,
     isSyncing: Boolean,
     versionName: String,
     collapsedCategories: List<String>,
@@ -73,6 +74,7 @@ fun BudgetScreen(
     onMonthClick: () -> Unit,
     onCreateBudget: () -> Unit,
     onStartFromScratch: () -> Unit,
+    onOpenGuidedSetup: () -> Unit = {},
     onAddIncome: () -> Unit,
     onEditIncome: (IncomeStream) -> Unit,
     onAddCategory: () -> Unit,
@@ -108,6 +110,22 @@ fun BudgetScreen(
     val today = remember { LocalDate.now() }
     val todayDay = today.dayOfMonth
     val yearMonth = remember(currentDate) { YearMonth.from(currentDate) }
+    val isPastMonth = remember(yearMonth) { yearMonth.isBefore(YearMonth.now()) }
+
+    LaunchedEffect(yearMonth, isPastMonth) {
+        viewMode = if (isPastMonth) 1 else 0 // Default past months to Spent recap; current/future to Planned
+    }
+
+    val actualMonthReceivedIncome = remember(filteredTransactions) {
+        filteredTransactions.asSequence()
+            .filter { it.type == TransactionType.INCOME && !TransactionSource.isBalanceOnly(it) }
+            .sumOf { it.amount }
+    }
+    val actualMonthSpent = remember(filteredTransactions) {
+        filteredTransactions.asSequence()
+            .filter { it.type == TransactionType.EXPENSE && !TransactionSource.isBalanceOnly(it) }
+            .sumOf { it.amount }
+    }
 
     val greetingText = remember(userName) {
         val hour = LocalTime.now(ZoneId.systemDefault()).hour
@@ -286,8 +304,272 @@ fun BudgetScreen(
                     )
                 }
 
-                // (B) CREATE BUDGET EMPTY-MONTH STATE
-                if (streams.isEmpty() && categoriesWithItems.isEmpty() && hasAnyBudgetData) {
+                // (A2) CLOSED PAST-MONTH NOTICE BANNER + MONTH-IN-REVIEW RECAP
+                if (isPastMonth) {
+                    item(key = "closed_past_month_banner") {
+                        val closedMonthLabel = currentDate.format(DateTimeFormatter.ofPattern("MMMM yyyy"))
+                        val currentRealMonthShort = today.format(DateTimeFormatter.ofPattern("MMM"))
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp),
+                            shape = RoundedCornerShape(14.dp),
+                            color = Color(0xFFF59E0B).copy(alpha = 0.14f),
+                            border = BorderStroke(1.dp, Color(0xFFF59E0B).copy(alpha = 0.45f))
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Row(
+                                    modifier = Modifier.weight(1f).padding(end = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Lucide.History,
+                                        contentDescription = null,
+                                        tint = Color(0xFFD97706),
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Column {
+                                        Text(
+                                            text = "Viewing Past Month",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                        Text(
+                                            text = "$closedMonthLabel is closed.",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                                Surface(
+                                    onClick = onMonthClick,
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = NavyCardSurface
+                                ) {
+                                    Text(
+                                        text = "Back to $currentRealMonthShort",
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = MintAccent
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    if (streams.isNotEmpty() || categoriesWithItems.isNotEmpty()) {
+                        item(key = "past_month_recap_card") {
+                            val recapIncome = if (actualMonthReceivedIncome > 0.0) actualMonthReceivedIncome else totalIncome
+                            val netResult = recapIncome - actualMonthSpent
+                            val isPositive = netResult >= -0.01
+                            Surface(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp),
+                                shape = RoundedCornerShape(16.dp),
+                                color = NavyCardSurface,
+                                border = BorderStroke(1.dp, NavyCardBorder)
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(14.dp),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Text(
+                                        text = "${currentDate.format(DateTimeFormatter.ofPattern("MMMM")).uppercase()} MONTH-IN-REVIEW",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = MintAccent,
+                                        letterSpacing = 0.7.sp
+                                    )
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Column {
+                                            Text(
+                                                text = if (actualMonthReceivedIncome > 0.0) "Income Received" else "Planned Income",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = NavyTextMuted
+                                            )
+                                            Text(
+                                                text = "\$${"%,.2f".format(recapIncome)}",
+                                                style = MaterialTheme.typography.titleSmall,
+                                                fontWeight = FontWeight.ExtraBold,
+                                                color = Color.White
+                                            )
+                                        }
+                                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                            Text(
+                                                text = "Total Spent",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = NavyTextMuted
+                                            )
+                                            Text(
+                                                text = "\$${"%,.2f".format(actualMonthSpent)}",
+                                                style = MaterialTheme.typography.titleSmall,
+                                                fontWeight = FontWeight.ExtraBold,
+                                                color = Color.White
+                                            )
+                                        }
+                                        Column(horizontalAlignment = Alignment.End) {
+                                            Text(
+                                                text = if (isPositive) "Net Saved" else "Overspent",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = NavyTextMuted
+                                            )
+                                            Text(
+                                                text = "${if (isPositive) "+" else "-"}\$${"%,.2f".format(abs(netResult))}",
+                                                style = MaterialTheme.typography.titleSmall,
+                                                fontWeight = FontWeight.ExtraBold,
+                                                color = if (isPositive) MintAccent else CoralSoft
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // (B) CREATE BUDGET / EMPTY-MONTH STATE (Past vs. New vs. Future)
+                if (streams.isEmpty() && categoriesWithItems.isEmpty() && isPastMonth && !forceShowBudget) {
+                    item(key = "closed_empty_past_month_prompt") {
+                        val closedMonthLabel = currentDate.format(DateTimeFormatter.ofPattern("MMMM yyyy"))
+                        val currentRealMonthLabel = today.format(DateTimeFormatter.ofPattern("MMMM yyyy"))
+                        Card(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp),
+                            shape = RoundedCornerShape(18.dp),
+                            colors = CardDefaults.cardColors(containerColor = NavyCardSurface),
+                            border = BorderStroke(1.dp, NavyCardBorder)
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(24.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                Surface(
+                                    color = Color(0xFFF59E0B).copy(alpha = 0.16f),
+                                    shape = CircleShape,
+                                    modifier = Modifier.size(48.dp)
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(Lucide.Lock, null, tint = Color(0xFFFBBF24), modifier = Modifier.size(22.dp))
+                                    }
+                                }
+                                Text(
+                                    text = "No budget recorded for $closedMonthLabel",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = Color.White,
+                                    textAlign = TextAlign.Center
+                                )
+                                Text(
+                                    text = "This month has already closed. Jump back to $currentRealMonthLabel to manage your active budget.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = NavyTextMuted,
+                                    textAlign = TextAlign.Center
+                                )
+                                Button(
+                                    onClick = onMonthClick,
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = MintAccent,
+                                        contentColor = MintOnAccent
+                                    ),
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier.fillMaxWidth().height(48.dp)
+                                ) {
+                                    Text(
+                                        text = "Back to $currentRealMonthLabel",
+                                        fontWeight = FontWeight.ExtraBold
+                                    )
+                                }
+                                TextButton(onClick = onStartFromScratch) {
+                                    Text(
+                                        text = "Create ${currentDate.format(DateTimeFormatter.ofPattern("MMMM"))} anyway",
+                                        color = NavyTextMuted
+                                    )
+                                }
+                            }
+                        }
+                    }
+                } else if (streams.isEmpty() && categoriesWithItems.isEmpty() && !hasAnyBudgetData && !forceShowBudget) {
+                    item(key = "first_time_setup_prompt") {
+                        Card(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp),
+                            shape = RoundedCornerShape(18.dp),
+                            colors = CardDefaults.cardColors(containerColor = NavyCardSurface),
+                            border = BorderStroke(1.dp, MintAccent.copy(alpha = 0.45f))
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(22.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                Surface(
+                                    color = MintAccent.copy(alpha = 0.16f),
+                                    shape = CircleShape,
+                                    modifier = Modifier.size(48.dp)
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(Lucide.WandSparkles, null, tint = MintAccent, modifier = Modifier.size(24.dp))
+                                    }
+                                }
+                                Text(
+                                    text = "Build Your First Budget Automatically",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = Color.White,
+                                    textAlign = TextAlign.Center
+                                )
+                                Text(
+                                    text = "Import a 3-month bank CSV to auto-detect your paychecks, recurring bills, and average monthly expenses.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = NavyTextMuted,
+                                    textAlign = TextAlign.Center
+                                )
+                                Button(
+                                    onClick = onOpenGuidedSetup,
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = MintAccent,
+                                        contentColor = MintOnAccent
+                                    ),
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier.fillMaxWidth().height(48.dp)
+                                ) {
+                                    Icon(Lucide.FileSpreadsheet, null, modifier = Modifier.size(18.dp))
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(
+                                        text = "Start 3-Month Guided Setup",
+                                        fontWeight = FontWeight.ExtraBold
+                                    )
+                                }
+                                TextButton(onClick = onAddCategory) {
+                                    Text(
+                                        text = "Or add a category manually",
+                                        color = NavyTextMuted
+                                    )
+                                }
+                            }
+                        }
+                    }
+                } else if (streams.isEmpty() && categoriesWithItems.isEmpty() && hasAnyBudgetData && !forceShowBudget) {
                     item(key = "create_budget_prompt") {
                         Card(
                             modifier = Modifier
@@ -484,6 +766,8 @@ fun BudgetScreen(
                                                 spentAmount = spentAmount,
                                                 todayDay = todayDay,
                                                 viewMode = viewMode,
+                                                yearMonth = yearMonth,
+                                                monthTransactions = filteredTransactions,
                                                 onClick = { onEditItem(item) }
                                             )
                                             if (index < favoriteItems.lastIndex) {
@@ -601,6 +885,8 @@ fun BudgetScreen(
                                                     spentAmount = spentAmount,
                                                     todayDay = todayDay,
                                                     viewMode = viewMode,
+                                                    yearMonth = yearMonth,
+                                                    monthTransactions = filteredTransactions,
                                                     onClick = { onEditItem(item) }
                                                 )
                                                 if (index < categoryWithItems.items.lastIndex) {

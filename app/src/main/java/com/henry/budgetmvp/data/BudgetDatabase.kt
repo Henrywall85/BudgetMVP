@@ -92,6 +92,28 @@ interface BudgetDao {
     @Delete
     suspend fun deletePayeeRule(rule: PayeeRule)
 
+    // --- Offline-First Pending Sync Outbox ---
+    @Query("SELECT * FROM pending_sync_table ORDER BY createdAtMillis ASC")
+    suspend fun getAllPendingSyncOps(): List<PendingSyncOp>
+
+    @Query("SELECT COUNT(*) FROM pending_sync_table")
+    fun observePendingSyncCount(): Flow<Int>
+
+    @Upsert
+    suspend fun upsertPendingSyncOp(op: PendingSyncOp)
+
+    @Upsert
+    suspend fun upsertPendingSyncOps(ops: List<PendingSyncOp>)
+
+    @Query("DELETE FROM pending_sync_table WHERE opKey = :opKey")
+    suspend fun deletePendingSyncOp(opKey: String)
+
+    @Query("DELETE FROM pending_sync_table WHERE opKey IN (:opKeys)")
+    suspend fun deletePendingSyncOps(opKeys: List<String>)
+
+    @Query("DELETE FROM pending_sync_table WHERE householdId = :householdId")
+    suspend fun clearPendingSyncOpsForHousehold(householdId: String)
+
     @Query("SELECT * FROM multi_income_table")
     suspend fun getAllLocalIncomeStreamsRaw(): List<IncomeStream>
 
@@ -242,9 +264,10 @@ interface BudgetDao {
         BudgetTransaction::class,
         UserProfile::class,
         CapturedNotification::class,
-        PayeeRule::class
+        PayeeRule::class,
+        PendingSyncOp::class
     ],
-    version = 29,
+    version = 31,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -313,6 +336,32 @@ abstract class AppDatabase : RoomDatabase() {
                     )
                     """.trimIndent()
                 )
+            }
+        }
+
+        val MIGRATION_29_30 = object : androidx.room.migration.Migration(29, 30) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS pending_sync_table (
+                        opKey TEXT NOT NULL PRIMARY KEY,
+                        entityType TEXT NOT NULL,
+                        entityId TEXT NOT NULL,
+                        action TEXT NOT NULL,
+                        householdId TEXT NOT NULL,
+                        createdAtMillis INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
+        val MIGRATION_30_31 = object : androidx.room.migration.Migration(30, 31) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE envelope_item_table ADD COLUMN billFrequency TEXT NOT NULL DEFAULT 'MONTHLY'")
+                db.execSQL("ALTER TABLE envelope_item_table ADD COLUMN billAnchorDate TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE envelope_item_table ADD COLUMN billDaysOfWeek TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE envelope_item_table ADD COLUMN billPaymentAmount REAL NOT NULL DEFAULT 0.0")
             }
         }
     }

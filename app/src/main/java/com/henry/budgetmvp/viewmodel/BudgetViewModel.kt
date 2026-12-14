@@ -7,8 +7,11 @@ import com.henry.budgetmvp.data.*
 import com.henry.budgetmvp.repository.BudgetRepository
 import com.henry.budgetmvp.util.BankReconciler
 import com.henry.budgetmvp.util.ConnectivityObserver
+import com.henry.budgetmvp.util.DetectedIncomeStream
+import com.henry.budgetmvp.util.DetectedRecurringBill
 import com.henry.budgetmvp.util.MerchantCategorizer
 import com.henry.budgetmvp.util.ParsedCsvTransaction
+import com.henry.budgetmvp.util.SuggestedVariableEnvelope
 import dagger.hilt.android.lifecycle.HiltViewModel
 import java.util.UUID
 import kotlin.math.abs
@@ -29,6 +32,7 @@ class BudgetViewModel @Inject constructor(
     private val _userId = MutableStateFlow<String?>(null)
     private val _householdId = MutableStateFlow<String?>(null)
     private val _isSyncing = MutableStateFlow(value = false)
+    private val _isInitialSyncComplete = MutableStateFlow(value = false)
     private val _userProfile = MutableStateFlow<UserProfile?>(null)
     private val _householdMembers = MutableStateFlow<List<UserProfile>>(emptyList())
     private val _pendingInvites = MutableStateFlow<List<HouseholdInvite>>(emptyList())
@@ -41,6 +45,7 @@ class BudgetViewModel @Inject constructor(
     // Expose as public val if needed for external observation, currently unused
     // val householdId: StateFlow<String?> = _householdId
     val isSyncing: StateFlow<Boolean> = _isSyncing
+    val isInitialSyncComplete: StateFlow<Boolean> = _isInitialSyncComplete
     val userProfile: StateFlow<UserProfile?> = _userProfile
     val householdMembers: StateFlow<List<UserProfile>> = _householdMembers
     val pendingInvites: StateFlow<List<HouseholdInvite>> = _pendingInvites
@@ -55,7 +60,38 @@ class BudgetViewModel @Inject constructor(
             .drop(1) // Skip initial state to avoid redundant messages on boot
             .onEach { isOnline ->
                 if (isOnline) {
-                    _statusMessage.emit(StatusMessage("Back online — syncing data with cloud...", MessageType.SUCCESS))
+                    val uid = _userId.value
+                    val hid = _householdId.value ?: uid
+                    if (uid != null && hid != null) {
+                        _isSyncing.value = true
+                        try {
+                            val currentMonth = _selectedMonthYear.value
+                                ?: LocalDate.now().format(DateTimeFormatter.ofPattern("yyyy-MM"))
+                            val pushed = repository.flushPendingSyncOps(hid, uid, currentMonth)
+                            repository.syncPayeeRulesFromCloud(hid)
+                            if (pushed > 0) {
+                                _statusMessage.emit(
+                                    StatusMessage(
+                                        "Back online — uploaded $pushed offline change${if (pushed == 1) "" else "s"} to cloud!",
+                                        MessageType.SUCCESS
+                                    )
+                                )
+                            } else {
+                                _statusMessage.emit(
+                                    StatusMessage("Back online — synced with cloud.", MessageType.SUCCESS)
+                                )
+                            }
+                        } catch (e: Exception) {
+                            Log.e("BudgetSync", "Reconnect flush failed", e)
+                            _statusMessage.emit(
+                                StatusMessage("Back online — will retry pending cloud sync.", MessageType.INFO)
+                            )
+                        } finally {
+                            _isSyncing.value = false
+                        }
+                    } else {
+                        _statusMessage.emit(StatusMessage("Back online — syncing data with cloud...", MessageType.SUCCESS))
+                    }
                 } else {
                     _statusMessage.emit(StatusMessage("You are offline. Changes will be saved locally.", MessageType.OFFLINE))
                 }
@@ -66,8 +102,10 @@ class BudgetViewModel @Inject constructor(
     fun setUserId(id: String?, email: String? = null) {
         _userId.value = id
         if (id != null) {
+            _isInitialSyncComplete.value = false
             loadUserProfile(id, email)
         } else {
+            _isInitialSyncComplete.value = false
             _householdId.value = null
             _userProfile.value = null
             _householdMembers.value = emptyList()
@@ -100,14 +138,36 @@ class BudgetViewModel @Inject constructor(
 
                 _userProfile.value = profile
                 _householdId.value = profile.householdId
-                
+
+                // Push any queued offline changes from prior sessions BEFORE pulling cloud snapshots
+                val currentMonth = _selectedMonthYear.value
+                    ?: LocalDate.now().format(DateTimeFormatter.ofPattern("yyyy-MM"))
+                val pushedOnBoot = repository.flushPendingSyncOps(profile.householdId, userId, currentMonth)
+                if (pushedOnBoot > 0) {
+                    _statusMessage.emit(
+                        StatusMessage(
+                            "Uploaded $pushedOnBoot pending offline change${if (pushedOnBoot == 1) "" else "s"} to cloud!",
+                            MessageType.SUCCESS
+                        )
+                    )
+                }
+
                 refreshHouseholdData(profile.householdId)
                 refreshPendingInvites(profile.email)
                 repository.syncPayeeRulesFromCloud(profile.householdId)
                 startRealtimeCloudSync(profile.householdId)
+                // Safety fallback: if offline or Firestore is slow to emit the first snapshot,
+                // mark initial sync settled so clean-slate detection never hangs.
+                viewModelScope.launch {
+                    kotlinx.coroutines.delay(2200L)
+                    if (!_isInitialSyncComplete.value) {
+                        _isInitialSyncComplete.value = true
+                    }
+                }
             } catch (e: Exception) {
                 e.printStackTrace()
                 _householdId.value = userId
+                _isInitialSyncComplete.value = true
                 _statusMessage.emit(StatusMessage("Profile load error. Working offline.", MessageType.ERROR))
                 startRealtimeCloudSync(userId)
             }
@@ -221,8 +281,12 @@ class BudgetViewModel @Inject constructor(
         val uid = _userId.value ?: return
         _isSyncing.value = true
         try {
-            val data = repository.fetchAllDataFromCloud(householdId, uid)
             val currentMonth = _selectedMonthYear.value ?: LocalDate.now().format(DateTimeFormatter.ofPattern("yyyy-MM"))
+
+            // Always push local offline changes to Firebase FIRST before pulling cloud data
+            val pushedCount = repository.flushPendingSyncOps(householdId, uid, currentMonth)
+
+            val data = repository.fetchAllDataFromCloud(householdId, uid)
             
             @Suppress("UNCHECKED_CAST")
             val incomeList = (data["income"] as? List<IncomeStream>)?.map { stream ->
@@ -253,11 +317,17 @@ class BudgetViewModel @Inject constructor(
                 tx.copy(householdId = householdId)
             } ?: emptyList()
 
-            // Overwrite local phone database with exact Firebase dataset
+            // Merge cloud dataset with any still-pending local ops (never wipes unsynced offline work)
             repository.replaceLocalDataWithCloudData(householdId, incomeList, categoriesList, itemsList, transactionsList)
+            repository.syncPayeeRulesFromCloud(householdId)
             
             if (isManual) {
-                _statusMessage.emit(StatusMessage("Cloud sync complete — phone view updated to match Firebase!", MessageType.SUCCESS))
+                val msg = if (pushedCount > 0) {
+                    "Cloud sync complete — uploaded $pushedCount offline change${if (pushedCount == 1) "" else "s"} and merged with Firebase!"
+                } else {
+                    "Cloud sync complete — phone and Firebase are in sync!"
+                }
+                _statusMessage.emit(StatusMessage(msg, MessageType.SUCCESS))
             }
         } catch (e: TimeoutCancellationException) {
             Log.e("BudgetSync", "Cloud sync timed out", e)
@@ -315,6 +385,7 @@ class BudgetViewModel @Inject constructor(
                     } ?: emptyList()
 
                     repository.replaceLocalDataWithCloudData(householdId, incomeList, categoriesList, itemsList, transactionsList)
+                    _isInitialSyncComplete.value = true
                 }
         }
     }
@@ -595,6 +666,312 @@ class BudgetViewModel @Inject constructor(
                         "Could not create envelope: ${e.localizedMessage ?: "error"}",
                         MessageType.ERROR
                     )
+                )
+            } finally {
+                _isSyncing.value = false
+            }
+        }
+    }
+
+    /**
+     * Applies user-confirmed recurring bills from the read-only statement scanner onto the
+     * Calendar / Budget envelopes (sets dueDay and creates missing BudgetCategory/EnvelopeItem).
+     * NEVER inserts any BudgetTransaction into the ledger.
+     */
+    fun applyRecurringBillsToCalendar(bills: List<DetectedRecurringBill>) {
+        if (bills.isEmpty()) return
+        val uid = _userId.value ?: ""
+        val hid = _householdId.value ?: uid
+        val currentMonth = _selectedMonthYear.value
+            ?: LocalDate.now().format(DateTimeFormatter.ofPattern("yyyy-MM"))
+
+        viewModelScope.launch {
+            _isSyncing.value = true
+            try {
+                val currentCats = categoriesWithItems.value.toMutableList()
+                val catByName = currentCats.associateBy { it.category.name.trim().lowercase() }.toMutableMap()
+                val itemById = currentCats.flatMap { it.items }.associateBy { it.id }.toMutableMap()
+                var nextOrder = (currentCats.maxOfOrNull { it.category.displayOrder } ?: -1) + 1
+                var updatedCount = 0
+                var createdCount = 0
+
+                for (bill in bills) {
+                    val occurrencesPerMonth = when (bill.billFrequency) {
+                        BillFrequency.MULTI_WEEKLY -> {
+                            val dows = bill.daysOfWeek.split(",").count { it.trim().toIntOrNull() in 1..7 }.coerceAtLeast(2)
+                            dows * 4
+                        }
+                        BillFrequency.WEEKLY -> 4
+                        BillFrequency.BI_WEEKLY -> 2
+                        else -> 1
+                    }
+                    val estimatedMonthlyTotal = kotlin.math.round(bill.typicalAmount * occurrencesPerMonth * 100.0) / 100.0
+                    val perPayment = if (bill.billFrequency != BillFrequency.MONTHLY) bill.typicalAmount else 0.0
+
+                    val existing = bill.matchedItemId?.let { itemById[it] }
+                    if (existing != null) {
+                        val newTarget = if (existing.targetAmount <= 0.001) estimatedMonthlyTotal else existing.targetAmount
+                        val updatedItem = existing.copy(
+                            dueDay = bill.typicalDayOfMonth,
+                            billFrequency = bill.billFrequency,
+                            billAnchorDate = bill.anchorDate,
+                            billDaysOfWeek = bill.daysOfWeek,
+                            billPaymentAmount = perPayment,
+                            targetAmount = newTarget,
+                            allocatedAmount = if (existing.allocatedAmount <= 0.001) newTarget else existing.allocatedAmount
+                        )
+                        handleSyncResult(repository.saveEnvelopeItem(updatedItem))
+                        itemById[updatedItem.id] = updatedItem
+                        updatedCount++
+                    } else {
+                        val catName = bill.suggestedCategoryName.ifBlank { "Bills" }
+                        val catKey = catName.trim().lowercase()
+                        val targetCategory = catByName[catKey]?.category ?: run {
+                            val newCat = BudgetCategory(
+                                id = UUID.randomUUID().toString(),
+                                userId = uid,
+                                householdId = hid,
+                                monthYear = currentMonth,
+                                name = catName,
+                                displayOrder = nextOrder++
+                            )
+                            handleSyncResult(repository.saveCategory(newCat))
+                            catByName[catKey] = CategoryWithItems(newCat, emptyList())
+                            newCat
+                        }
+
+                        val newItem = EnvelopeItem(
+                            id = UUID.randomUUID().toString(),
+                            userId = uid,
+                            householdId = hid,
+                            monthYear = currentMonth,
+                            categoryId = targetCategory.id,
+                            name = bill.suggestedItemName.ifBlank { bill.displayName },
+                            targetAmount = estimatedMonthlyTotal,
+                            allocatedAmount = estimatedMonthlyTotal,
+                            dueDay = bill.typicalDayOfMonth,
+                            billFrequency = bill.billFrequency,
+                            billAnchorDate = bill.anchorDate,
+                            billDaysOfWeek = bill.daysOfWeek,
+                            billPaymentAmount = perPayment
+                        )
+                        handleSyncResult(repository.saveEnvelopeItem(newItem))
+                        itemById[newItem.id] = newItem
+                        createdCount++
+                    }
+                }
+
+                val totalTracked = updatedCount + createdCount
+                _statusMessage.emit(
+                    StatusMessage(
+                        "Tracked $totalTracked recurring bill${if (totalTracked == 1) "" else "s"} on Calendar (no transactions added).",
+                        MessageType.SUCCESS
+                    )
+                )
+            } catch (e: Exception) {
+                e.printStackTrace()
+                _statusMessage.emit(
+                    StatusMessage("Failed to save recurring bills: ${e.localizedMessage ?: "error"}", MessageType.ERROR)
+                )
+            } finally {
+                _isSyncing.value = false
+            }
+        }
+    }
+
+    /**
+     * Builds the user's monthly budget from the First-Time Guided Setup Wizard:
+     *  - Creates/updates confirmed IncomeStreams (including weekly/bi-weekly/twice-monthly/monthly pay periods)
+     *  - Creates/updates confirmed Recurring Bills with full multi-occurrence schedules
+     *  - Creates/updates confirmed Everyday Variable Expense envelopes using 3-month averages
+     *  - Optionally sets the initial starting bank balance for Paycheck Planner anchoring
+     * NEVER inserts historical bank CSV transactions into the ledger.
+     */
+    fun applyFirstTimeBudgetSetup(
+        detectedIncomes: List<DetectedIncomeStream>,
+        recurringBills: List<DetectedRecurringBill>,
+        variableExpenses: List<SuggestedVariableEnvelope>,
+        startingBankBalance: Double? = null
+    ) {
+        val uid = _userId.value ?: ""
+        val hid = _householdId.value ?: uid
+        val currentMonth = _selectedMonthYear.value
+            ?: LocalDate.now().format(DateTimeFormatter.ofPattern("yyyy-MM"))
+
+        viewModelScope.launch {
+            _isSyncing.value = true
+            try {
+                // 1. Save Income Streams (deduped by sourceName in current month)
+                val existingStreamNames = incomeStreams.value
+                    .map { it.sourceName.trim().lowercase() }
+                    .toMutableSet()
+                var addedIncomes = 0
+
+                for (inc in detectedIncomes) {
+                    val cleanName = inc.sourceName.trim().ifBlank { "Paycheck" }
+                    val key = cleanName.lowercase()
+                    if (key in existingStreamNames) continue
+                    val stream = IncomeStream(
+                        id = UUID.randomUUID().toString(),
+                        userId = uid,
+                        householdId = hid,
+                        monthYear = currentMonth,
+                        sourceName = cleanName,
+                        monthlyAmount = inc.perPaycheckAmount.coerceAtLeast(0.0),
+                        payScheduleType = inc.payScheduleType,
+                        anchorDate = inc.anchorDate,
+                        payDays = inc.payDays
+                    )
+                    handleSyncResult(repository.saveIncomeStream(stream))
+                    existingStreamNames.add(key)
+                    addedIncomes++
+                }
+
+                // 2. Prepare category & item lookup maps
+                val currentCats = categoriesWithItems.value.toMutableList()
+                val catByName = currentCats.associateBy { it.category.name.trim().lowercase() }.toMutableMap()
+                val itemByCatAndName = currentCats
+                    .flatMap { cat ->
+                        cat.items.map { item ->
+                            "${cat.category.name.trim().lowercase()}|${item.name.trim().lowercase()}" to item
+                        }
+                    }
+                    .toMap()
+                    .toMutableMap()
+                var nextOrder = (currentCats.maxOfOrNull { it.category.displayOrder } ?: -1) + 1
+
+                suspend fun getOrCreateCategory(rawCatName: String): BudgetCategory {
+                    val cleanCat = rawCatName.trim().ifBlank { "Personal" }
+                    val catKey = cleanCat.lowercase()
+                    return catByName[catKey]?.category ?: run {
+                        val newCat = BudgetCategory(
+                            id = UUID.randomUUID().toString(),
+                            userId = uid,
+                            householdId = hid,
+                            monthYear = currentMonth,
+                            name = cleanCat,
+                            displayOrder = nextOrder++
+                        )
+                        handleSyncResult(repository.saveCategory(newCat))
+                        catByName[catKey] = CategoryWithItems(newCat, emptyList())
+                        newCat
+                    }
+                }
+
+                // 3. Save Recurring Bills with exact schedules & per-payment amounts
+                var savedBills = 0
+                for (bill in recurringBills) {
+                    val cat = getOrCreateCategory(bill.suggestedCategoryName.ifBlank { "Bills" })
+                    val itemName = bill.suggestedItemName.ifBlank { bill.displayName }.trim()
+                    val itemKey = "${cat.name.trim().lowercase()}|${itemName.lowercase()}"
+                    val occurrencesPerMonth = when (bill.billFrequency) {
+                        BillFrequency.MULTI_WEEKLY -> {
+                            val dows = bill.daysOfWeek.split(",").count { it.trim().toIntOrNull() in 1..7 }.coerceAtLeast(2)
+                            dows * 4
+                        }
+                        BillFrequency.WEEKLY -> 4
+                        BillFrequency.BI_WEEKLY -> 2
+                        else -> 1
+                    }
+                    val monthlyTarget = kotlin.math.round(bill.typicalAmount * occurrencesPerMonth * 100.0) / 100.0
+                    val perPayment = if (bill.billFrequency != BillFrequency.MONTHLY) bill.typicalAmount else 0.0
+
+                    val existing = itemByCatAndName[itemKey]
+                    val toSave = existing?.copy(
+                        targetAmount = if (existing.targetAmount <= 0.001) monthlyTarget else existing.targetAmount,
+                        allocatedAmount = if (existing.allocatedAmount <= 0.001) monthlyTarget else existing.allocatedAmount,
+                        dueDay = bill.typicalDayOfMonth,
+                        billFrequency = bill.billFrequency,
+                        billAnchorDate = bill.anchorDate,
+                        billDaysOfWeek = bill.daysOfWeek,
+                        billPaymentAmount = perPayment
+                    ) ?: EnvelopeItem(
+                        id = UUID.randomUUID().toString(),
+                        userId = uid,
+                        householdId = hid,
+                        monthYear = currentMonth,
+                        categoryId = cat.id,
+                        name = itemName,
+                        targetAmount = monthlyTarget,
+                        allocatedAmount = monthlyTarget,
+                        dueDay = bill.typicalDayOfMonth,
+                        billFrequency = bill.billFrequency,
+                        billAnchorDate = bill.anchorDate,
+                        billDaysOfWeek = bill.daysOfWeek,
+                        billPaymentAmount = perPayment
+                    )
+                    handleSyncResult(repository.saveEnvelopeItem(toSave))
+                    itemByCatAndName[itemKey] = toSave
+                    savedBills++
+                }
+
+                // 4. Save Everyday Variable Spending Envelopes
+                var savedEnvelopes = 0
+                for (env in variableExpenses) {
+                    val cat = getOrCreateCategory(env.categoryName.ifBlank { "Personal" })
+                    val itemName = env.itemName.trim().ifBlank { "Everyday & Misc" }
+                    val itemKey = "${cat.name.trim().lowercase()}|${itemName.lowercase()}"
+                    val budgetTarget = env.suggestedBudget.coerceAtLeast(0.0)
+
+                    val existing = itemByCatAndName[itemKey]
+                    val toSave = existing?.copy(
+                        targetAmount = if (existing.targetAmount <= 0.001) budgetTarget else existing.targetAmount,
+                        allocatedAmount = if (existing.allocatedAmount <= 0.001) budgetTarget else existing.allocatedAmount
+                    ) ?: EnvelopeItem(
+                        id = UUID.randomUUID().toString(),
+                        userId = uid,
+                        householdId = hid,
+                        monthYear = currentMonth,
+                        categoryId = cat.id,
+                        name = itemName,
+                        targetAmount = budgetTarget,
+                        allocatedAmount = budgetTarget
+                    )
+                    handleSyncResult(repository.saveEnvelopeItem(toSave))
+                    itemByCatAndName[itemKey] = toSave
+                    savedEnvelopes++
+                }
+
+                // 5. Optional Starting Bank Balance anchor (only if user has no starting balance yet)
+                val profile = _userProfile.value
+                if (startingBankBalance != null && profile != null) {
+                    val summary = BankReconciler.computeBalanceSummary(profile, transactions.value)
+                    if (!summary.hasStartingBalance && !summary.hasEverReconciled) {
+                        val todayStr = LocalDate.now().format(DateTimeFormatter.ISO_LOCAL_DATE)
+                        val startingTx = BudgetTransaction(
+                            id = UUID.randomUUID().toString(),
+                            userId = uid,
+                            householdId = hid,
+                            type = if (startingBankBalance >= 0.0) TransactionType.INCOME else TransactionType.EXPENSE,
+                            amount = abs(startingBankBalance),
+                            date = todayStr,
+                            merchant = "Starting Balance",
+                            note = "Detected during Guided Budget Setup",
+                            reconcileStatus = ReconcileStatus.RECONCILED,
+                            source = TransactionSource.STARTING_BALANCE,
+                            approved = true
+                        )
+                        val updatedProfile = profile.copy(
+                            reconciledBalance = startingBankBalance,
+                            reconciledAt = todayStr
+                        )
+                        _userProfile.value = updatedProfile
+                        repository.saveTransaction(startingTx)
+                        repository.upsertUserProfile(updatedProfile)
+                    }
+                }
+
+                val totalItems = savedBills + savedEnvelopes
+                _statusMessage.emit(
+                    StatusMessage(
+                        "Your budget is ready! Added $addedIncomes paycheck${if (addedIncomes == 1) "" else "s"} & $totalItems budget envelope${if (totalItems == 1) "" else "s"}.",
+                        MessageType.SUCCESS
+                    )
+                )
+            } catch (e: Exception) {
+                e.printStackTrace()
+                _statusMessage.emit(
+                    StatusMessage("Setup failed: ${e.localizedMessage ?: "error"}", MessageType.ERROR)
                 )
             } finally {
                 _isSyncing.value = false
@@ -989,7 +1366,18 @@ class BudgetViewModel @Inject constructor(
             _isSyncing.value = true
             try {
                 val result = repository.clearHouseholdData(hid, uid)
-                handleSyncResult(result, successMessage = "Budget data reset successfully")
+                // Also reset reconciled bank anchor & checking buffer so "Start from scratch" is a true clean slate
+                _userProfile.value?.let { profile ->
+                    val resetProfile = profile.copy(
+                        reconciledBalance = 0.0,
+                        reconciledAt = "",
+                        checkingBuffer = 0.0
+                    )
+                    _userProfile.value = resetProfile
+                    repository.upsertUserProfile(resetProfile)
+                }
+                _isInitialSyncComplete.value = true
+                handleSyncResult(result, successMessage = "Budget data reset — starting fresh!")
             } catch (e: Exception) {
                 e.printStackTrace()
                 _statusMessage.emit(StatusMessage("Failed to reset data: ${e.message}", MessageType.ERROR))

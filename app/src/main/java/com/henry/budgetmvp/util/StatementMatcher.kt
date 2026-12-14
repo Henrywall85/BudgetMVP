@@ -28,6 +28,7 @@ object StatementMatcher {
     ): List<ParsedCsvTransaction> {
         val cutoffDate = parseIsoSafe(lastReconciledAt)?.minusDays(RECONCILED_DATE_OVERLAP_DAYS)
         val claimedManualIds = mutableSetOf<String>()
+        val claimedClearedIds = mutableSetOf<String>()
 
         return rows.map { row ->
             val rowDate = parseIsoSafe(row.date)
@@ -69,23 +70,55 @@ object StatementMatcher {
                 )
             }
 
-            // 3. Otherwise check if it's a probable duplicate of an already-CLEARED or RECONCILED transaction (±1 day)
-            val isDup = rowDate != null && existingTransactions.any { tx ->
-                tx.type == row.type &&
-                    abs(tx.amount - row.amount) <= 0.01 &&
-                    tx.reconcileStatus != ReconcileStatus.UNCLEARED &&
-                    parseIsoSafe(tx.date)?.let { txDate ->
-                        abs(ChronoUnit.DAYS.between(rowDate, txDate)) <= DUPLICATE_WINDOW_DAYS
-                    } == true
+            // 3. 1-to-1 probable duplicate check against already-CLEARED or RECONCILED transactions:
+            //    - Same exact date + same amount: consumes one matching cleared/reconciled row.
+            //    - ±1 day + same amount: only treated as a duplicate when merchant names actually overlap
+            //      (prevents suppressing e.g. $20 at Shell today after $20 at Tim Hortons yesterday).
+            val rowMerchantKey = RecurringBillDetector.normalizeMerchantKey(row.rawBankMerchant.ifBlank { row.merchant })
+            val dupCandidate = if (rowDate != null) {
+                existingTransactions
+                    .asSequence()
+                    .filter { tx ->
+                        tx.id !in claimedClearedIds &&
+                            tx.type == row.type &&
+                            abs(tx.amount - row.amount) <= 0.01 &&
+                            tx.reconcileStatus != ReconcileStatus.UNCLEARED &&
+                            !TransactionSource.isBalanceOnly(tx)
+                    }
+                    .mapNotNull { tx ->
+                        val txDate = parseIsoSafe(tx.date) ?: return@mapNotNull null
+                        val dayDiff = abs(ChronoUnit.DAYS.between(rowDate, txDate))
+                        if (dayDiff > DUPLICATE_WINDOW_DAYS) return@mapNotNull null
+                        val txKey = RecurringBillDetector.normalizeMerchantKey(tx.merchant)
+                        val merchantsMatch = merchantsOverlap(rowMerchantKey, txKey)
+                        if (dayDiff == 0L || merchantsMatch) {
+                            Triple(tx, dayDiff, if (merchantsMatch) 0 else 1)
+                        } else null
+                    }
+                    .sortedWith(compareBy<Triple<BudgetTransaction, Long, Int>> { it.third }.thenBy { it.second })
+                    .firstOrNull()
+                    ?.first
+            } else null
+
+            if (dupCandidate != null) {
+                claimedClearedIds.add(dupCandidate.id)
             }
 
             row.copy(
                 matchedTransactionId = null,
                 matchedTransactionLabel = null,
-                isProbableDuplicate = isDup,
+                isProbableDuplicate = dupCandidate != null,
                 isBeforeReconciledCutoff = beforeCutoff
             )
         }
+    }
+
+    private fun merchantsOverlap(a: String, b: String): Boolean {
+        if (a.isBlank() || b.isBlank()) return false
+        if (a == b || a.contains(b) || b.contains(a)) return true
+        val tokensA = a.split(" ").filter { it.length >= 3 }.toSet()
+        val tokensB = b.split(" ").filter { it.length >= 3 }.toSet()
+        return tokensA.isNotEmpty() && tokensB.isNotEmpty() && tokensA.any { it in tokensB }
     }
 
     private fun parseIsoSafe(raw: String): LocalDate? {

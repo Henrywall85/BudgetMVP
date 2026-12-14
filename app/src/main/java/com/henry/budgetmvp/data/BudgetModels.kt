@@ -30,6 +30,14 @@ data class BudgetCategory(
     val displayOrder: Int = 0
 )
 
+object BillFrequency {
+    const val MONTHLY = "MONTHLY"
+    const val BI_WEEKLY = "BI_WEEKLY"
+    const val WEEKLY = "WEEKLY"
+    const val MULTI_WEEKLY = "MULTI_WEEKLY" // Comma-separated DayOfWeek values (1=Mon..7=Sun)
+    const val CUSTOM_DAYS = "CUSTOM_DAYS"   // Comma-separated days of month (e.g. "1,15")
+}
+
 @Entity(
     tableName = "envelope_item_table",
     foreignKeys = [
@@ -50,7 +58,11 @@ data class EnvelopeItem(
     val name: String = "",
     val targetAmount: Double = 0.0,
     val allocatedAmount: Double = 0.0,
-    val dueDay: Int? = null, // Day of month (1-31)
+    val dueDay: Int? = null, // Day of month (1-31) for MONTHLY bills (also serves as fallback)
+    val billFrequency: String = BillFrequency.MONTHLY, // MONTHLY, BI_WEEKLY, WEEKLY, MULTI_WEEKLY, CUSTOM_DAYS
+    val billAnchorDate: String = "", // ISO yyyy-MM-dd anchor for WEEKLY / BI_WEEKLY
+    val billDaysOfWeek: String = "", // Comma-separated 1..7 (Mon..Sun) for MULTI_WEEKLY or 1..31 for CUSTOM_DAYS
+    val billPaymentAmount: Double = 0.0, // Optional per-installment amount (if 0, auto-divides targetAmount by occurrences)
     val rollover: Boolean = false, // Sinking Fund / Rollover envelope
     val startingBalance: Double = 0.0, // Carried-over fund balance at start of month
     val savingsGoal: Double? = null, // Optional cumulative target for sinking funds
@@ -82,6 +94,30 @@ object CaptureStatus {
     const val APPROVED = "APPROVED"
     const val DISMISSED = "DISMISSED"
 }
+
+object SyncEntityType {
+    const val PROFILE = "PROFILE"
+    const val INCOME = "INCOME"
+    const val CATEGORY = "CATEGORY"
+    const val ITEM = "ITEM"
+    const val TRANSACTION = "TRANSACTION"
+    const val PAYEE_RULE = "PAYEE_RULE"
+}
+
+object SyncAction {
+    const val UPSERT = "UPSERT"
+    const val DELETE = "DELETE"
+}
+
+@Entity(tableName = "pending_sync_table")
+data class PendingSyncOp(
+    @PrimaryKey val opKey: String = "", // "$entityType:$entityId"
+    val entityType: String = "",
+    val entityId: String = "",
+    val action: String = SyncAction.UPSERT,
+    val householdId: String = "",
+    val createdAtMillis: Long = System.currentTimeMillis()
+)
 
 @Entity(
     tableName = "transaction_table",

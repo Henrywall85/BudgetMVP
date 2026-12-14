@@ -268,7 +268,15 @@ class FirestoreSyncManager(private val db: FirebaseFirestore) {
         var latestItems = emptyList<EnvelopeItem>()
         var latestTransactions = emptyList<BudgetTransaction>()
 
+        var gotIncome = false
+        var gotCategories = false
+        var gotItems = false
+        var gotTransactions = false
+
         fun emitCombined() {
+            // Wait until all 4 collections have reported their initial snapshot so we never
+            // emit a partial snapshot with empty categories/items/transactions on startup.
+            if (!gotIncome || !gotCategories || !gotItems || !gotTransactions) return
             trySend(
                 mapOf(
                     "income" to latestIncome,
@@ -286,6 +294,7 @@ class FirestoreSyncManager(private val db: FirebaseFirestore) {
                     latestIncome = snapshot.toObjects(IncomeStream::class.java)
                         .groupBy { Triple(it.householdId, it.monthYear, it.sourceName.trim().lowercase()) }
                         .map { (_, group) -> group.maxByOrNull { it.monthlyAmount } ?: group.first() }
+                    gotIncome = true
                     emitCombined()
                 }
             }
@@ -298,6 +307,7 @@ class FirestoreSyncManager(private val db: FirebaseFirestore) {
                     latestCategories = snapshot.toObjects(BudgetCategory::class.java)
                         .groupBy { Triple(it.householdId, it.monthYear, it.name.trim().lowercase()) }
                         .map { (_, group) -> group.first() }
+                    gotCategories = true
                     emitCombined()
                 }
             }
@@ -310,6 +320,7 @@ class FirestoreSyncManager(private val db: FirebaseFirestore) {
                     latestItems = snapshot.toObjects(EnvelopeItem::class.java)
                         .groupBy { Triple(it.householdId, it.monthYear, Pair(it.categoryId, it.name.trim().lowercase())) }
                         .map { (_, group) -> group.maxByOrNull { it.targetAmount } ?: group.first() }
+                    gotItems = true
                     emitCombined()
                 }
             }
@@ -320,6 +331,7 @@ class FirestoreSyncManager(private val db: FirebaseFirestore) {
             .addSnapshotListener { snapshot, error ->
                 if (error == null && snapshot != null) {
                     latestTransactions = snapshot.toObjects(BudgetTransaction::class.java).distinctBy { it.id }
+                    gotTransactions = true
                     emitCombined()
                 }
             }

@@ -3,7 +3,10 @@ package com.henry.budgetmvp.repository
 import android.content.Context
 import com.henry.budgetmvp.data.*
 import com.henry.budgetmvp.util.NetworkChecker
+import com.henry.budgetmvp.util.SyncMergeEngine
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeout
 import javax.inject.Inject
 import kotlin.time.Duration.Companion.seconds
@@ -13,6 +16,34 @@ class BudgetRepository @Inject constructor(
     private val dao: BudgetDao,
     private val firestore: FirestoreSyncManager,
 ) {
+    private val syncMutex = Mutex()
+
+    fun observePendingSyncCount(): Flow<Int> = dao.observePendingSyncCount()
+
+    private suspend fun queuePendingOp(
+        entityType: String,
+        entityId: String,
+        action: String,
+        householdId: String
+    ) {
+        if (entityId.isBlank()) return
+        dao.upsertPendingSyncOp(
+            PendingSyncOp(
+                opKey = SyncMergeEngine.opKey(entityType, entityId),
+                entityType = entityType,
+                entityId = entityId,
+                action = action,
+                householdId = householdId,
+                createdAtMillis = System.currentTimeMillis()
+            )
+        )
+    }
+
+    private suspend fun clearPendingOp(entityType: String, entityId: String) {
+        if (entityId.isBlank()) return
+        dao.deletePendingSyncOp(SyncMergeEngine.opKey(entityType, entityId))
+    }
+
     // --- User Profile ---
     suspend fun getUserProfile(userId: String): UserProfile? {
         return dao.getUserProfile(userId) ?: firestore.getUserProfile(userId)
@@ -21,9 +52,11 @@ class BudgetRepository @Inject constructor(
     suspend fun upsertUserProfile(profile: UserProfile): SyncResult {
         return try {
             dao.upsertUserProfile(profile)
+            queuePendingOp(SyncEntityType.PROFILE, profile.userId, SyncAction.UPSERT, profile.householdId)
             if (!NetworkChecker.isNetworkAvailable(context)) return SyncResult.LocalOnly
             try {
                 firestore.saveUserProfile(profile)
+                clearPendingOp(SyncEntityType.PROFILE, profile.userId)
                 SyncResult.Synced
             } catch (ignored: Exception) {
                 SyncResult.LocalOnly
@@ -77,7 +110,212 @@ class BudgetRepository @Inject constructor(
         items: List<EnvelopeItem>,
         transactions: List<BudgetTransaction>
     ) {
-        dao.replaceLocalDataWithCloudData(householdId, income, categories, items, transactions)
+        val pendingOps = dao.getAllPendingSyncOps()
+        if (pendingOps.isEmpty()) {
+            dao.replaceLocalDataWithCloudData(householdId, income, categories, items, transactions)
+            return
+        }
+
+        // Preserve any unsynced local additions/edits and honor any unsynced local deletions
+        // so incoming Firebase snapshots can NEVER overwrite offline changes before they flush.
+        val localIncome = dao.getAllLocalIncomeStreamsRaw().filter { it.householdId == householdId || it.householdId.isBlank() }
+        val localCategories = dao.getAllLocalCategoriesRaw().filter { it.householdId == householdId || it.householdId.isBlank() }
+        val localItems = dao.getAllLocalEnvelopeItemsRaw().filter { it.householdId == householdId || it.householdId.isBlank() }
+        val localTransactions = dao.getAllLocalTransactionsRaw().filter { it.householdId == householdId || it.householdId.isBlank() }
+
+        val merged = SyncMergeEngine.mergeAll(
+            cloudIncome = income,
+            cloudCategories = categories,
+            cloudItems = items,
+            cloudTransactions = transactions,
+            localIncome = localIncome,
+            localCategories = localCategories,
+            localItems = localItems,
+            localTransactions = localTransactions,
+            pendingOps = pendingOps
+        )
+        dao.replaceLocalDataWithCloudData(
+            householdId = householdId,
+            income = merged.income,
+            categories = merged.categories,
+            items = merged.items,
+            transactions = merged.transactions
+        )
+    }
+
+    /**
+     * Flushes all queued offline additions, edits, and deletions to Firebase in dependency-safe order.
+     * Returns the number of queued operations successfully pushed to Firebase.
+     */
+    suspend fun flushPendingSyncOps(
+        householdId: String,
+        userId: String,
+        currentMonth: String
+    ): Int = syncMutex.withLock {
+        if (!NetworkChecker.isNetworkAvailable(context)) return@withLock 0
+
+        val ops = dao.getAllPendingSyncOps()
+        if (ops.isEmpty()) return@withLock 0
+
+        var syncedCount = 0
+        val upserts = ops.filter { it.action == SyncAction.UPSERT }
+        val deletes = ops.filter { it.action == SyncAction.DELETE }
+
+        val localIncomeById = dao.getAllLocalIncomeStreamsRaw().associateBy { it.id }
+        val localCatsById = dao.getAllLocalCategoriesRaw().associateBy { it.id }
+        val localItemsById = dao.getAllLocalEnvelopeItemsRaw().associateBy { it.id }
+        val localTxsById = dao.getAllLocalTransactionsRaw().associateBy { it.id }
+        val localRulesById = dao.getPayeeRulesSync(householdId).associateBy { it.id }
+
+        // 1. PROFILE upserts
+        for (op in upserts.filter { it.entityType == SyncEntityType.PROFILE }) {
+            val profile = dao.getUserProfile(op.entityId)
+            if (profile == null) {
+                dao.deletePendingSyncOp(op.opKey)
+                continue
+            }
+            try {
+                firestore.saveUserProfile(profile)
+                dao.deletePendingSyncOp(op.opKey)
+                syncedCount++
+            } catch (_: Exception) {}
+        }
+
+        // 2. INCOME upserts
+        for (op in upserts.filter { it.entityType == SyncEntityType.INCOME }) {
+            val stream = localIncomeById[op.entityId]
+            if (stream == null) {
+                dao.deletePendingSyncOp(op.opKey)
+                continue
+            }
+            val normalized = stream.copy(
+                householdId = stream.householdId.ifEmpty { householdId },
+                userId = stream.userId.ifEmpty { userId },
+                monthYear = stream.monthYear.ifEmpty { currentMonth }
+            )
+            try {
+                firestore.saveIncomeStream(normalized)
+                dao.deletePendingSyncOp(op.opKey)
+                syncedCount++
+            } catch (_: Exception) {}
+        }
+
+        // 3. CATEGORY upserts (must precede ITEM upserts)
+        for (op in upserts.filter { it.entityType == SyncEntityType.CATEGORY }) {
+            val cat = localCatsById[op.entityId]
+            if (cat == null) {
+                dao.deletePendingSyncOp(op.opKey)
+                continue
+            }
+            val normalized = cat.copy(
+                householdId = cat.householdId.ifEmpty { householdId },
+                userId = cat.userId.ifEmpty { userId },
+                monthYear = cat.monthYear.ifEmpty { currentMonth }
+            )
+            try {
+                firestore.saveCategory(normalized)
+                dao.deletePendingSyncOp(op.opKey)
+                syncedCount++
+            } catch (_: Exception) {}
+        }
+
+        // 4. ITEM upserts (must precede TRANSACTION upserts)
+        for (op in upserts.filter { it.entityType == SyncEntityType.ITEM }) {
+            val item = localItemsById[op.entityId]
+            if (item == null) {
+                dao.deletePendingSyncOp(op.opKey)
+                continue
+            }
+            val normalized = item.copy(
+                householdId = item.householdId.ifEmpty { householdId },
+                userId = item.userId.ifEmpty { userId },
+                monthYear = item.monthYear.ifEmpty { currentMonth }
+            )
+            try {
+                firestore.saveEnvelopeItem(normalized)
+                dao.deletePendingSyncOp(op.opKey)
+                syncedCount++
+            } catch (_: Exception) {}
+        }
+
+        // 5. TRANSACTION upserts (atomic batch push)
+        val txUpsertOps = upserts.filter { it.entityType == SyncEntityType.TRANSACTION }
+        if (txUpsertOps.isNotEmpty()) {
+            val missingOpKeys = mutableListOf<String>()
+            val txsToPush = mutableListOf<Pair<PendingSyncOp, BudgetTransaction>>()
+            for (op in txUpsertOps) {
+                val tx = localTxsById[op.entityId]
+                if (tx == null) {
+                    missingOpKeys.add(op.opKey)
+                } else {
+                    txsToPush.add(
+                        op to tx.copy(
+                            householdId = tx.householdId.ifEmpty { householdId },
+                            userId = tx.userId.ifEmpty { userId }
+                        )
+                    )
+                }
+            }
+            if (missingOpKeys.isNotEmpty()) {
+                dao.deletePendingSyncOps(missingOpKeys)
+            }
+            if (txsToPush.isNotEmpty()) {
+                try {
+                    firestore.saveTransactionsBatch(txsToPush.map { it.second })
+                    dao.deletePendingSyncOps(txsToPush.map { it.first.opKey })
+                    syncedCount += txsToPush.size
+                } catch (_: Exception) {
+                    // Fallback to individual pushes so one bad item doesn't block the rest
+                    for ((op, tx) in txsToPush) {
+                        try {
+                            firestore.saveTransaction(tx)
+                            dao.deletePendingSyncOp(op.opKey)
+                            syncedCount++
+                        } catch (_: Exception) {}
+                    }
+                }
+            }
+        }
+
+        // 6. PAYEE_RULE upserts
+        for (op in upserts.filter { it.entityType == SyncEntityType.PAYEE_RULE }) {
+            val rule = localRulesById[op.entityId]
+            if (rule == null) {
+                dao.deletePendingSyncOp(op.opKey)
+                continue
+            }
+            try {
+                firestore.savePayeeRule(rule)
+                dao.deletePendingSyncOp(op.opKey)
+                syncedCount++
+            } catch (_: Exception) {}
+        }
+
+        // 7. DELETES (reverse dependency order: rules -> transactions -> items -> categories -> income)
+        val deleteOrder = listOf(
+            SyncEntityType.PAYEE_RULE,
+            SyncEntityType.TRANSACTION,
+            SyncEntityType.ITEM,
+            SyncEntityType.CATEGORY,
+            SyncEntityType.INCOME
+        )
+        for (type in deleteOrder) {
+            for (op in deletes.filter { it.entityType == type }) {
+                try {
+                    when (type) {
+                        SyncEntityType.PAYEE_RULE -> firestore.deletePayeeRule(op.entityId)
+                        SyncEntityType.TRANSACTION -> firestore.deleteTransaction(op.entityId)
+                        SyncEntityType.ITEM -> firestore.deleteEnvelopeItem(op.entityId)
+                        SyncEntityType.CATEGORY -> firestore.deleteCategory(op.entityId)
+                        SyncEntityType.INCOME -> firestore.deleteIncomeStream(op.entityId)
+                    }
+                    dao.deletePendingSyncOp(op.opKey)
+                    syncedCount++
+                } catch (_: Exception) {}
+            }
+        }
+
+        syncedCount
     }
 
     suspend fun pushLocalDataToCloud(householdId: String, userId: String, currentMonth: String) {
@@ -140,9 +378,11 @@ class BudgetRepository @Inject constructor(
     suspend fun saveIncomeStream(stream: IncomeStream): SyncResult {
         return try {
             dao.upsertIncomeStream(stream)
+            queuePendingOp(SyncEntityType.INCOME, stream.id, SyncAction.UPSERT, stream.householdId)
             if (!NetworkChecker.isNetworkAvailable(context)) return SyncResult.LocalOnly
             try {
                 firestore.saveIncomeStream(stream)
+                clearPendingOp(SyncEntityType.INCOME, stream.id)
                 SyncResult.Synced
             } catch (ignored: Exception) {
                 SyncResult.LocalOnly
@@ -155,9 +395,11 @@ class BudgetRepository @Inject constructor(
     suspend fun deleteIncomeStream(stream: IncomeStream): SyncResult {
         return try {
             dao.deleteIncomeStream(stream)
+            queuePendingOp(SyncEntityType.INCOME, stream.id, SyncAction.DELETE, stream.householdId)
             if (!NetworkChecker.isNetworkAvailable(context)) return SyncResult.LocalOnly
             try {
                 firestore.deleteIncomeStream(stream.id)
+                clearPendingOp(SyncEntityType.INCOME, stream.id)
                 SyncResult.Synced
             } catch (ignored: Exception) {
                 SyncResult.LocalOnly
@@ -175,9 +417,11 @@ class BudgetRepository @Inject constructor(
     suspend fun saveCategory(category: BudgetCategory): SyncResult {
         return try {
             dao.upsertCategory(category)
+            queuePendingOp(SyncEntityType.CATEGORY, category.id, SyncAction.UPSERT, category.householdId)
             if (!NetworkChecker.isNetworkAvailable(context)) return SyncResult.LocalOnly
             try {
                 firestore.saveCategory(category)
+                clearPendingOp(SyncEntityType.CATEGORY, category.id)
                 SyncResult.Synced
             } catch (ignored: Exception) {
                 SyncResult.LocalOnly
@@ -190,9 +434,23 @@ class BudgetRepository @Inject constructor(
     suspend fun saveCategories(categories: List<BudgetCategory>): SyncResult {
         return try {
             dao.upsertCategories(categories)
+            dao.upsertPendingSyncOps(
+                categories.map { cat ->
+                    PendingSyncOp(
+                        opKey = SyncMergeEngine.opKey(SyncEntityType.CATEGORY, cat.id),
+                        entityType = SyncEntityType.CATEGORY,
+                        entityId = cat.id,
+                        action = SyncAction.UPSERT,
+                        householdId = cat.householdId
+                    )
+                }
+            )
             if (!NetworkChecker.isNetworkAvailable(context)) return SyncResult.LocalOnly
             try {
-                categories.forEach { firestore.saveCategory(it) }
+                categories.forEach { cat ->
+                    firestore.saveCategory(cat)
+                    clearPendingOp(SyncEntityType.CATEGORY, cat.id)
+                }
                 SyncResult.Synced
             } catch (ignored: Exception) {
                 SyncResult.LocalOnly
@@ -205,9 +463,11 @@ class BudgetRepository @Inject constructor(
     suspend fun deleteCategory(category: BudgetCategory): SyncResult {
         return try {
             dao.deleteCategory(category)
+            queuePendingOp(SyncEntityType.CATEGORY, category.id, SyncAction.DELETE, category.householdId)
             if (!NetworkChecker.isNetworkAvailable(context)) return SyncResult.LocalOnly
             try {
                 firestore.deleteCategory(category.id)
+                clearPendingOp(SyncEntityType.CATEGORY, category.id)
                 SyncResult.Synced
             } catch (ignored: Exception) {
                 SyncResult.LocalOnly
@@ -220,9 +480,11 @@ class BudgetRepository @Inject constructor(
     suspend fun saveEnvelopeItem(item: EnvelopeItem): SyncResult {
         return try {
             dao.upsertEnvelopeItem(item)
+            queuePendingOp(SyncEntityType.ITEM, item.id, SyncAction.UPSERT, item.householdId)
             if (!NetworkChecker.isNetworkAvailable(context)) return SyncResult.LocalOnly
             try {
                 firestore.saveEnvelopeItem(item)
+                clearPendingOp(SyncEntityType.ITEM, item.id)
                 SyncResult.Synced
             } catch (ignored: Exception) {
                 SyncResult.LocalOnly
@@ -235,9 +497,11 @@ class BudgetRepository @Inject constructor(
     suspend fun deleteEnvelopeItem(item: EnvelopeItem): SyncResult {
         return try {
             dao.deleteEnvelopeItem(item)
+            queuePendingOp(SyncEntityType.ITEM, item.id, SyncAction.DELETE, item.householdId)
             if (!NetworkChecker.isNetworkAvailable(context)) return SyncResult.LocalOnly
             try {
                 firestore.deleteEnvelopeItem(item.id)
+                clearPendingOp(SyncEntityType.ITEM, item.id)
                 SyncResult.Synced
             } catch (ignored: Exception) {
                 SyncResult.LocalOnly
@@ -267,9 +531,11 @@ class BudgetRepository @Inject constructor(
             }
 
             dao.upsertTransaction(transaction)
+            queuePendingOp(SyncEntityType.TRANSACTION, transaction.id, SyncAction.UPSERT, transaction.householdId)
             if (!NetworkChecker.isNetworkAvailable(context)) return SyncResult.LocalOnly
             try {
                 firestore.saveTransaction(transaction)
+                clearPendingOp(SyncEntityType.TRANSACTION, transaction.id)
                 SyncResult.Synced
             } catch (ignored: Exception) {
                 SyncResult.LocalOnly
@@ -283,9 +549,20 @@ class BudgetRepository @Inject constructor(
         if (transactions.isEmpty()) return SyncResult.Synced
         return try {
             dao.upsertTransactions(transactions)
+            val ops = transactions.map { tx ->
+                PendingSyncOp(
+                    opKey = SyncMergeEngine.opKey(SyncEntityType.TRANSACTION, tx.id),
+                    entityType = SyncEntityType.TRANSACTION,
+                    entityId = tx.id,
+                    action = SyncAction.UPSERT,
+                    householdId = tx.householdId
+                )
+            }
+            dao.upsertPendingSyncOps(ops)
             if (!NetworkChecker.isNetworkAvailable(context)) return SyncResult.LocalOnly
             try {
                 firestore.saveTransactionsBatch(transactions)
+                dao.deletePendingSyncOps(ops.map { it.opKey })
                 SyncResult.Synced
             } catch (ignored: Exception) {
                 SyncResult.LocalOnly
@@ -497,9 +774,11 @@ class BudgetRepository @Inject constructor(
     suspend fun savePayeeRule(rule: PayeeRule): SyncResult {
         return try {
             dao.upsertPayeeRule(rule)
+            queuePendingOp(SyncEntityType.PAYEE_RULE, rule.id, SyncAction.UPSERT, rule.householdId)
             if (!NetworkChecker.isNetworkAvailable(context)) return SyncResult.LocalOnly
             try {
                 firestore.savePayeeRule(rule)
+                clearPendingOp(SyncEntityType.PAYEE_RULE, rule.id)
                 SyncResult.Synced
             } catch (ignored: Exception) {
                 SyncResult.LocalOnly
@@ -512,9 +791,11 @@ class BudgetRepository @Inject constructor(
     suspend fun deletePayeeRule(rule: PayeeRule): SyncResult {
         return try {
             dao.deletePayeeRule(rule)
+            queuePendingOp(SyncEntityType.PAYEE_RULE, rule.id, SyncAction.DELETE, rule.householdId)
             if (!NetworkChecker.isNetworkAvailable(context)) return SyncResult.LocalOnly
             try {
                 firestore.deletePayeeRule(rule.id)
+                clearPendingOp(SyncEntityType.PAYEE_RULE, rule.id)
                 SyncResult.Synced
             } catch (ignored: Exception) {
                 SyncResult.LocalOnly
@@ -527,8 +808,14 @@ class BudgetRepository @Inject constructor(
     suspend fun syncPayeeRulesFromCloud(householdId: String) {
         if (!NetworkChecker.isNetworkAvailable(context)) return
         try {
+            val pendingDeletes = dao.getAllPendingSyncOps()
+                .filter { it.entityType == SyncEntityType.PAYEE_RULE && it.action == SyncAction.DELETE }
+                .map { it.entityId }
+                .toSet()
             val cloudRules = firestore.fetchPayeeRules(householdId)
-            cloudRules.forEach { dao.upsertPayeeRule(it) }
+            cloudRules
+                .filter { it.id !in pendingDeletes }
+                .forEach { dao.upsertPayeeRule(it) }
         } catch (_: Exception) {}
     }
 
@@ -548,9 +835,11 @@ class BudgetRepository @Inject constructor(
     suspend fun deleteTransaction(transaction: BudgetTransaction): SyncResult {
         return try {
             dao.deleteTransaction(transaction)
+            queuePendingOp(SyncEntityType.TRANSACTION, transaction.id, SyncAction.DELETE, transaction.householdId)
             if (!NetworkChecker.isNetworkAvailable(context)) return SyncResult.LocalOnly
             try {
                 firestore.deleteTransaction(transaction.id)
+                clearPendingOp(SyncEntityType.TRANSACTION, transaction.id)
                 SyncResult.Synced
             } catch (ignored: Exception) {
                 SyncResult.LocalOnly
@@ -567,10 +856,24 @@ class BudgetRepository @Inject constructor(
 
     suspend fun clearHouseholdData(householdId: String, userId: String = ""): SyncResult {
         return try {
+            val txIds = dao.getTransactionsSync(householdId).map { it.id }
+            val itemIds = dao.getAllLocalEnvelopeItemsRaw().filter { it.householdId == householdId }.map { it.id }
+            val catIds = dao.getAllLocalCategoriesRaw().filter { it.householdId == householdId }.map { it.id }
+            val incomeIds = dao.getAllLocalIncomeStreamsRaw().filter { it.householdId == householdId }.map { it.id }
+
             dao.clearHouseholdData(householdId)
+            val deleteOps = buildList {
+                txIds.forEach { add(PendingSyncOp(SyncMergeEngine.opKey(SyncEntityType.TRANSACTION, it), SyncEntityType.TRANSACTION, it, SyncAction.DELETE, householdId)) }
+                itemIds.forEach { add(PendingSyncOp(SyncMergeEngine.opKey(SyncEntityType.ITEM, it), SyncEntityType.ITEM, it, SyncAction.DELETE, householdId)) }
+                catIds.forEach { add(PendingSyncOp(SyncMergeEngine.opKey(SyncEntityType.CATEGORY, it), SyncEntityType.CATEGORY, it, SyncAction.DELETE, householdId)) }
+                incomeIds.forEach { add(PendingSyncOp(SyncMergeEngine.opKey(SyncEntityType.INCOME, it), SyncEntityType.INCOME, it, SyncAction.DELETE, householdId)) }
+            }
+            if (deleteOps.isNotEmpty()) dao.upsertPendingSyncOps(deleteOps)
+
             if (!NetworkChecker.isNetworkAvailable(context)) return SyncResult.LocalOnly
             try {
                 firestore.clearHouseholdData(householdId, userId)
+                dao.clearPendingSyncOpsForHousehold(householdId)
                 SyncResult.Synced
             } catch (ignored: Exception) {
                 SyncResult.LocalOnly
@@ -582,10 +885,23 @@ class BudgetRepository @Inject constructor(
 
     suspend fun clearAllTransactionsForHousehold(householdId: String, userId: String = ""): SyncResult {
         return try {
+            val txIds = dao.getTransactionsSync(householdId).map { it.id }
             dao.deleteTransactionsForHousehold(householdId)
+            val deleteOps = txIds.map {
+                PendingSyncOp(
+                    opKey = SyncMergeEngine.opKey(SyncEntityType.TRANSACTION, it),
+                    entityType = SyncEntityType.TRANSACTION,
+                    entityId = it,
+                    action = SyncAction.DELETE,
+                    householdId = householdId
+                )
+            }
+            if (deleteOps.isNotEmpty()) dao.upsertPendingSyncOps(deleteOps)
+
             if (!NetworkChecker.isNetworkAvailable(context)) return SyncResult.LocalOnly
             try {
                 firestore.clearAllTransactionsForHousehold(householdId, userId)
+                if (deleteOps.isNotEmpty()) dao.deletePendingSyncOps(deleteOps.map { it.opKey })
                 SyncResult.Synced
             } catch (ignored: Exception) {
                 SyncResult.LocalOnly

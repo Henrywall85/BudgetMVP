@@ -69,6 +69,16 @@ object BankNotificationParser {
         "withdrew",
         "paid",
         "payment to",
+        "payment received",
+        "received your payment",
+        "thank you for your payment",
+        "your payment",
+        "bill payment",
+        "amount due",
+        "payment due",
+        "total due",
+        "autopay",
+        "auto-pay",
         "sent",
         "tap to pay",
         "transaction of",
@@ -84,7 +94,12 @@ object BankNotificationParser {
     private val INCOME_CUES = listOf(
         "direct deposit",
         "deposited",
-        "received",
+        "you received",
+        "you've received",
+        "you have received",
+        "received an e-transfer",
+        "received a deposit",
+        "received from",
         "credited",
         "refund",
         "e-transfer from",
@@ -93,6 +108,23 @@ object BankNotificationParser {
         "paycheck",
         "cash back redeemed",
         "deposit of"
+    )
+
+    // Phrases where a company/biller confirms receiving *your* outgoing payment (always an EXPENSE)
+    private val OUTGOING_PAYMENT_OVERRIDES = listOf(
+        "e-transfer sent",
+        "payment to",
+        "payment received",
+        "received your payment",
+        "received your",
+        "thank you for your payment",
+        "your payment",
+        "bill payment",
+        "amount due",
+        "payment due",
+        "total due",
+        "autopay",
+        "auto-pay"
     )
 
     private val AMOUNT_REGEX = Regex(
@@ -135,8 +167,10 @@ object BankNotificationParser {
         val amount = amountMatch.groupValues[1].replace(",", "").toDoubleOrNull() ?: return null
         if (amount < 0.01 || amount > 500_000.0) return null
 
+        val isOutgoingPaymentOverride = OUTGOING_PAYMENT_OVERRIDES.any { lower.contains(it) }
         val type = when {
-            hasIncomeCue && !lower.contains("e-transfer sent") && !lower.contains("payment to") -> "INCOME"
+            isOutgoingPaymentOverride -> "EXPENSE"
+            hasIncomeCue -> "INCOME"
             else -> "EXPENSE"
         }
 

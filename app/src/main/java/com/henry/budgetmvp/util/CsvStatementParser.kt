@@ -33,7 +33,8 @@ data class ParsedCsvTransaction(
 data class CsvParseResult(
     val rows: List<ParsedCsvTransaction>,
     val skippedRows: Int,
-    val detectedFormat: String
+    val detectedFormat: String,
+    val detectedEndingBalance: Double? = null
 )
 
 object CsvStatementParser {
@@ -92,6 +93,7 @@ object CsvStatementParser {
         var debitIdx = -1
         var creditIdx = -1
         var typeIdx = -1
+        var balanceIdx = -1
 
         if (hasHeader) {
             headerCols.forEachIndexed { idx, col ->
@@ -101,6 +103,7 @@ object CsvStatementParser {
                     memoIdx == -1 && (col.contains("memo") || col.contains("note") || col.contains("description 2")) -> memoIdx = idx
                     debitIdx == -1 && (col.contains("debit") || col.contains("outflow") || col.contains("withdrawal") || col.contains("charge")) -> debitIdx = idx
                     creditIdx == -1 && (col.contains("credit") || col.contains("inflow") || col.contains("deposit")) -> creditIdx = idx
+                    balanceIdx == -1 && col.contains("balance") -> balanceIdx = idx
                     amountIdx == -1 && (col.contains("amount") || col == "cad$" || col == "usd$" || col == "value") -> amountIdx = idx
                     typeIdx == -1 && (col == "type" || col.contains("transaction type") || col == "dr/cr") -> typeIdx = idx
                 }
@@ -112,6 +115,9 @@ object CsvStatementParser {
             if (firstRow.size >= 4) {
                 debitIdx = 2
                 creditIdx = 3
+                if (firstRow.size >= 5) {
+                    balanceIdx = 4
+                }
             } else if (firstRow.size == 3) {
                 amountIdx = 2
             }
@@ -133,6 +139,7 @@ object CsvStatementParser {
         val merchantToItemHistory = MerchantCategorizer.buildHistoryMap(existingTransactions)
 
         val parsed = mutableListOf<ParsedCsvTransaction>()
+        val balanceEntries = mutableListOf<Pair<String, Double>>() // (isoDate, runningBalance)
         var skipped = 0
 
         dataRows.forEachIndexed { idx, cols ->
@@ -141,6 +148,13 @@ object CsvStatementParser {
             if (isoDate == null) {
                 skipped++
                 return@forEachIndexed
+            }
+
+            if (balanceIdx >= 0) {
+                val balVal = parseMoney(cols.getOrNull(balanceIdx).orEmpty())
+                if (balVal != null) {
+                    balanceEntries.add(isoDate to balVal)
+                }
             }
 
             val descPrimary = cols.getOrNull(descIdx).orEmpty().trim()
@@ -206,10 +220,24 @@ object CsvStatementParser {
             lastReconciledAt = lastReconciledAt
         )
 
+        // Determine the statement's latest ending balance whether the bank lists newest-first or oldest-first
+        val detectedEndingBalance = if (balanceEntries.isNotEmpty()) {
+            val firstDate = balanceEntries.first().first
+            val lastDate = balanceEntries.last().first
+            if (firstDate > lastDate) {
+                // Newest-first export: the first entry on the latest date is the final ending balance
+                balanceEntries.first().second
+            } else {
+                // Oldest-first (chronological) export: the last entry on the latest date is the final ending balance
+                balanceEntries.last().second
+            }
+        } else null
+
         return CsvParseResult(
             rows = annotated,
             skippedRows = skipped,
-            detectedFormat = formatDesc
+            detectedFormat = formatDesc,
+            detectedEndingBalance = detectedEndingBalance
         )
     }
 

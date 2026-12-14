@@ -44,11 +44,13 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.composables.icons.lucide.*
+import com.henry.budgetmvp.data.BillFrequency
 import com.henry.budgetmvp.data.BudgetCategory
 import com.henry.budgetmvp.data.BudgetTransaction
 import com.henry.budgetmvp.data.EnvelopeItem
 import com.henry.budgetmvp.data.TransactionType
 import com.henry.budgetmvp.ui.theme.*
+import com.henry.budgetmvp.util.BillScheduleUtils
 import com.henry.budgetmvp.util.ThousandsSeparatorTransformation
 import java.time.Instant
 import java.time.LocalDate
@@ -169,6 +171,8 @@ fun EnvelopeItemRow(
     spentAmount: Double, 
     todayDay: Int,
     viewMode: Int = 0,
+    yearMonth: java.time.YearMonth = java.time.YearMonth.now(),
+    monthTransactions: List<BudgetTransaction> = emptyList(),
     onClick: () -> Unit
 ) {
     val goalAmount = item.targetAmount
@@ -204,22 +208,19 @@ fun EnvelopeItemRow(
 
     val barProgress = if (hasSavingsGoal) savingsGoalRatio else spentRatio.coerceIn(0f, 1f)
 
-    // Due Date Logic
-    val dueStatus = remember(item.dueDay, todayDay, spentAmount, goalAmount) {
-        val dueDay = item.dueDay ?: return@remember null
-        val daysUntil = dueDay - todayDay
-
-        when {
-            daysUntil < 0 && spentAmount < goalAmount -> "Overdue"
-            daysUntil == 0 -> "Due Today"
-            daysUntil in 1..5 -> "Due in ${daysUntil}d"
-            else -> "Due ${dueDay}${getOrdinalSuffix(dueDay)}"
-        }
+    // Per-occurrence recurring bill status (accurate for bi-weekly/weekly/monthly, never screams "Overdue" for auto-pay bills)
+    val billBadge = remember(item, yearMonth, monthTransactions, todayDay) {
+        BillScheduleUtils.computeBudgetRowStatus(
+            item = item,
+            yearMonth = yearMonth,
+            monthTransactions = monthTransactions
+        )
     }
-
-    val dueBadgeColor = when {
-        dueStatus == "Overdue" || dueStatus == "Due Today" -> CoralSoft
-        dueStatus?.startsWith("Due in") == true -> Color(0xFFFBBF24)
+    val dueStatus = billBadge?.label
+    val dueBadgeColor = when (billBadge?.tone) {
+        com.henry.budgetmvp.util.BillStatusTone.PAID -> MintAccent
+        com.henry.budgetmvp.util.BillStatusTone.UPCOMING_SOON -> Color(0xFFFBBF24)
+        com.henry.budgetmvp.util.BillStatusTone.PENDING -> Color(0xFFFBBF24)
         else -> NavyTextMuted
     }
 
@@ -294,6 +295,33 @@ fun EnvelopeItemRow(
                                 Spacer(modifier = Modifier.width(3.dp))
                                 Text(
                                     text = "FUND",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
+                                    fontWeight = FontWeight.ExtraBold
+                                )
+                            }
+                        }
+                    }
+
+                    val fixedBadge = BillScheduleUtils.shortFrequencyBadge(item)
+                    if (fixedBadge != null) {
+                        Spacer(modifier = Modifier.width(5.dp))
+                        Surface(
+                            color = MintAccent.copy(alpha = 0.16f),
+                            contentColor = MintAccent,
+                            shape = RoundedCornerShape(50)
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Lucide.Repeat,
+                                    contentDescription = "Recurring Fixed Expense",
+                                    modifier = Modifier.size(9.dp)
+                                )
+                                Spacer(modifier = Modifier.width(3.dp))
+                                Text(
+                                    text = fixedBadge,
                                     style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
                                     fontWeight = FontWeight.ExtraBold
                                 )
@@ -376,19 +404,87 @@ private fun getOrdinalSuffix(day: Int): String {
 @Composable
 fun DueDateSheet(
     initialDueDay: Int?,
+    initialFrequency: String = BillFrequency.MONTHLY,
+    initialAnchorDate: String = "",
+    initialDaysOfWeek: String = "",
+    initialPaymentAmount: Double = 0.0,
+    monthlyTargetAmount: Double = 0.0,
+    itemTransactions: List<BudgetTransaction> = emptyList(),
     currentDate: LocalDate = LocalDate.now(),
     onDismiss: () -> Unit,
-    onSaveDueDay: (Int?) -> Unit,
+    onSaveSchedule: (
+        dueDay: Int?,
+        frequency: String,
+        anchorDate: String,
+        daysOfWeek: String,
+        paymentAmount: Double,
+        syncedMonthlyTarget: Double?
+    ) -> Unit,
     onDeleteDueDate: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    var selectedDueDay by remember { mutableIntStateOf(initialDueDay ?: 1) }
+    val hadExistingSchedule = initialDueDay != null || initialAnchorDate.isNotBlank() || initialDaysOfWeek.isNotBlank()
+    val latestTracked = remember(itemTransactions) {
+        BillScheduleUtils.findLatestTrackedPayment(itemTransactions)
+    }
 
+    var frequency by remember { mutableStateOf(initialFrequency.ifBlank { BillFrequency.MONTHLY }) }
+    var selectedAnchorDate by remember {
+        mutableStateOf(
+            try {
+                when {
+                    initialAnchorDate.isNotBlank() -> LocalDate.parse(initialAnchorDate.take(10))
+                    initialDueDay != null -> currentDate.withDayOfMonth(initialDueDay.coerceIn(1, currentDate.lengthOfMonth()))
+                    latestTracked != null -> latestTracked.first
+                    else -> currentDate
+                }
+            } catch (_: Exception) {
+                currentDate
+            }
+        )
+    }
+    var selectedWeekdays by remember {
+        mutableStateOf(
+            initialDaysOfWeek.split(",")
+                .mapNotNull { it.trim().toIntOrNull() }
+                .filter { it in 1..7 }
+                .toSet()
+                .ifEmpty { setOf(selectedAnchorDate.dayOfWeek.value) }
+        )
+    }
+
+    val initialTrackedForAnchor = remember(selectedAnchorDate, itemTransactions) {
+        BillScheduleUtils.findTrackedPaymentForDate(selectedAnchorDate, itemTransactions)
+    }
+
+    var perPaymentText by remember {
+        val prefillAmt = when {
+            initialPaymentAmount > 0.0 -> initialPaymentAmount
+            initialTrackedForAnchor != null -> initialTrackedForAnchor.second
+            latestTracked != null -> latestTracked.second
+            monthlyTargetAmount > 0.0 -> monthlyTargetAmount
+            else -> 0.0
+        }
+        mutableStateOf(if (prefillAmt > 0.0) "%.2f".format(prefillAmt) else "")
+    }
+    var autoFilledFromLabel by remember {
+        mutableStateOf(
+            when {
+                initialPaymentAmount > 0.0 -> null
+                initialTrackedForAnchor != null ->
+                    "Auto-filled from ${initialTrackedForAnchor.first.format(DateTimeFormatter.ofPattern("MMM d"))} tracked payment (\$${"%,.2f".format(initialTrackedForAnchor.second)})"
+                latestTracked != null ->
+                    "Auto-filled from ${latestTracked.first.format(DateTimeFormatter.ofPattern("MMM d"))} tracked payment (\$${"%,.2f".format(latestTracked.second)})"
+                else -> null
+            }
+        )
+    }
+    var syncPlannedBudget by remember { mutableStateOf(true) }
     var showCalendarPicker by remember { mutableStateOf(false) }
 
-    val initialMillis = remember(currentDate, selectedDueDay) {
-        val day = selectedDueDay.coerceIn(1, currentDate.lengthOfMonth())
-        currentDate.withDayOfMonth(day)
+    val selectedDueDay = selectedAnchorDate.dayOfMonth
+    val initialMillis = remember(selectedAnchorDate) {
+        selectedAnchorDate
             .atStartOfDay(ZoneOffset.UTC)
             .toInstant()
             .toEpochMilli()
@@ -397,6 +493,27 @@ fun DueDateSheet(
         initialSelectedDateMillis = initialMillis,
         initialDisplayedMonthMillis = initialMillis
     )
+
+    val parsedPerPayment = perPaymentText.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
+    val previewYM = remember(currentDate) { java.time.YearMonth.from(currentDate) }
+    val previewOccurrences = remember(frequency, selectedAnchorDate, selectedWeekdays, parsedPerPayment, monthlyTargetAmount, previewYM) {
+        val previewItem = EnvelopeItem(
+            targetAmount = monthlyTargetAmount,
+            dueDay = selectedDueDay,
+            billFrequency = frequency,
+            billAnchorDate = selectedAnchorDate.toString(),
+            billDaysOfWeek = selectedWeekdays.sorted().joinToString(","),
+            billPaymentAmount = parsedPerPayment
+        )
+        BillScheduleUtils.getOccurrencesForMonth(previewItem, previewYM)
+    }
+    val calculatedMonthlyTotal = remember(previewOccurrences, parsedPerPayment) {
+        if (parsedPerPayment > 0.0 && previewOccurrences.isNotEmpty()) {
+            kotlin.math.round(parsedPerPayment * previewOccurrences.size * 100.0) / 100.0
+        } else {
+            monthlyTargetAmount
+        }
+    }
 
     val suffix = when {
         selectedDueDay in 11..13 -> "th"
@@ -417,6 +534,8 @@ fun DueDateSheet(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .navigationBarsPadding()
                     .padding(horizontal = 20.dp, vertical = 16.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
@@ -439,7 +558,7 @@ fun DueDateSheet(
                 ) {
                     Spacer(modifier = Modifier.size(24.dp))
                     Text(
-                        text = "Due Date",
+                        text = "Recurring / Fixed Expense",
                         style = MaterialTheme.typography.titleLarge,
                         fontWeight = FontWeight.Bold
                     )
@@ -448,110 +567,286 @@ fun DueDateSheet(
                     }
                 }
 
-                Spacer(modifier = Modifier.height(20.dp))
+                Spacer(modifier = Modifier.height(14.dp))
 
-                // Grouped Settings Card
-                Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(20.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                // Frequency Pill Strip
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f))
+                        .padding(3.dp),
+                    horizontalArrangement = Arrangement.spacedBy(3.dp)
                 ) {
-                    Column(modifier = Modifier.padding(vertical = 4.dp)) {
-                        // Row 1: Date Picker Trigger
-                        Row(
+                    val freqOptions = listOf(
+                        BillFrequency.MONTHLY to "Monthly",
+                        BillFrequency.BI_WEEKLY to "Every 2 Wks",
+                        BillFrequency.WEEKLY to "Weekly",
+                        BillFrequency.MULTI_WEEKLY to "Days/Wk"
+                    )
+                    freqOptions.forEach { (value, label) ->
+                        val selected = frequency == value
+                        Box(
                             modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { showCalendarPicker = true }
-                                .padding(horizontal = 16.dp, vertical = 14.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
+                                .weight(1f)
+                                .clip(RoundedCornerShape(9.dp))
+                                .background(if (selected) NavyCardSurface else Color.Transparent)
+                                .clickable { frequency = value }
+                                .padding(vertical = 8.dp),
+                            contentAlignment = Alignment.Center
                         ) {
                             Text(
-                                text = "Date",
-                                style = MaterialTheme.typography.bodyLarge,
-                                fontWeight = FontWeight.Medium
+                                text = label,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                color = if (selected) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1
                             )
+                        }
+                    }
+                }
 
-                            Row(verticalAlignment = Alignment.CenterVertically) {
+                Spacer(modifier = Modifier.height(14.dp))
+
+                // Grouped Settings Card
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(18.dp),
+                    color = NavyCardSurface,
+                    border = BorderStroke(1.dp, NavyCardBorder)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        if (frequency == BillFrequency.MULTI_WEEKLY) {
+                            Text(
+                                text = "SELECT DAYS OF THE WEEK",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MintAccent
+                            )
+                            val weekdays = listOf(7 to "S", 1 to "M", 2 to "T", 3 to "W", 4 to "T", 5 to "F", 6 to "S")
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                weekdays.forEach { (dowVal, label) ->
+                                    val isChosen = dowVal in selectedWeekdays
+                                    Box(
+                                        modifier = Modifier
+                                            .size(38.dp)
+                                            .clip(CircleShape)
+                                            .background(if (isChosen) MintAccent else NavyTrack)
+                                            .clickable {
+                                                selectedWeekdays = if (isChosen && selectedWeekdays.size > 1) {
+                                                    selectedWeekdays - dowVal
+                                                } else {
+                                                    selectedWeekdays + dowVal
+                                                }
+                                            },
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = label,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            color = if (isChosen) MintOnAccent else NavyTextMuted
+                                        )
+                                    }
+                                }
+                            }
+                        } else {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { showCalendarPicker = true }
+                                    .padding(vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column {
+                                    Text(
+                                        text = if (frequency == BillFrequency.MONTHLY) "Due Date" else "Tracked / Next Payment Date",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = Color.White
+                                    )
+                                    Text(
+                                        text = if (frequency == BillFrequency.MONTHLY) "Repeats on this day every month"
+                                        else if (frequency == BillFrequency.BI_WEEKLY) "Repeats every 14 days from this date"
+                                        else "Repeats every 7 days from this date",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = NavyTextMuted
+                                    )
+                                }
+
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(
+                                        text = if (frequency == BillFrequency.MONTHLY) {
+                                            "$selectedDueDay$suffix"
+                                        } else {
+                                            selectedAnchorDate.format(DateTimeFormatter.ofPattern("MMM d, yyyy"))
+                                        },
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = MintAccent
+                                    )
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Icon(
+                                        imageVector = Lucide.ChevronDown,
+                                        contentDescription = "Select Date",
+                                        tint = MintAccent,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                        }
+
+                        HorizontalDivider(color = NavyCardBorder)
+
+                        // Per-Payment Amount (always shown — auto-filled from tracked transaction on that date and reused on every next due date!)
+                        OutlinedTextField(
+                            value = perPaymentText,
+                            onValueChange = { input ->
+                                if (input.count { it == '.' } <= 1 && input.all { it.isDigit() || it == '.' }) {
+                                    perPaymentText = input
+                                    autoFilledFromLabel = null
+                                }
+                            },
+                            label = { Text("Per-Payment Amount (used for each due date)") },
+                            prefix = { Text("$ ", color = MintAccent, fontWeight = FontWeight.Bold) },
+                            placeholder = {
+                                val autoSplit = if (previewOccurrences.isNotEmpty() && monthlyTargetAmount > 0) {
+                                    "${"%.2f".format(monthlyTargetAmount / previewOccurrences.size)}"
+                                } else "e.g., 1458.45"
+                                Text(autoSplit, color = NavyTextMuted)
+                            },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal, imeAction = ImeAction.Done),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedTextColor = Color.White,
+                                unfocusedTextColor = Color.White,
+                                focusedBorderColor = MintAccent,
+                                unfocusedBorderColor = NavyCardBorder,
+                                focusedLabelColor = MintAccent,
+                                unfocusedLabelColor = NavyTextMuted,
+                                cursorColor = MintAccent
+                            ),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+
+                        if (autoFilledFromLabel != null) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(Lucide.Sparkles, null, tint = MintAccent, modifier = Modifier.size(13.dp))
                                 Text(
-                                    text = "$selectedDueDay$suffix",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.Bold,
-                                    color = Color(0xFF0284C7) // EveryDollar Blue
-                                )
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Icon(
-                                    imageVector = Lucide.ChevronDown,
-                                    contentDescription = "Select Date",
-                                    tint = Color(0xFF0284C7),
-                                    modifier = Modifier.size(18.dp)
+                                    text = autoFilledFromLabel!!,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MintAccent,
+                                    fontWeight = FontWeight.SemiBold
                                 )
                             }
                         }
 
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f))
-
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(
-                                imageVector = Lucide.Repeat,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(modifier = Modifier.width(10.dp))
+                        if (previewOccurrences.isNotEmpty()) {
+                            HorizontalDivider(color = NavyCardBorder)
+                            val datePreview = previewOccurrences
+                                .take(6)
+                                .joinToString(", ") { it.date.format(DateTimeFormatter.ofPattern("MMM d")) } +
+                                if (previewOccurrences.size > 6) " (+${previewOccurrences.size - 6} more)" else ""
                             Text(
-                                text = "Repeats on this day each month when copied to a new budget.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                text = "${previewYM.format(DateTimeFormatter.ofPattern("MMMM"))}: ${previewOccurrences.size} payment${if (previewOccurrences.size == 1) "" else "s"} ($datePreview) • $${"%,.2f".format(previewOccurrences.first().expectedAmount)} each",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MintAccent
                             )
+
+                            if (parsedPerPayment > 0.0) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                        Text(
+                                            text = "Sync Planned Budget to $${"%,.2f".format(calculatedMonthlyTotal)}/mo",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            color = Color.White
+                                        )
+                                        Text(
+                                            text = "Uses this same amount for every upcoming due date",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = NavyTextMuted
+                                        )
+                                    }
+                                    Switch(
+                                        checked = syncPlannedBudget,
+                                        onCheckedChange = { syncPlannedBudget = it },
+                                        colors = SwitchDefaults.colors(
+                                            checkedThumbColor = MintOnAccent,
+                                            checkedTrackColor = MintAccent
+                                        )
+                                    )
+                                }
+                            }
                         }
                     }
                 }
 
-                Spacer(modifier = Modifier.height(32.dp))
+                Spacer(modifier = Modifier.height(20.dp))
 
                 // Save Button
                 Button(
                     onClick = {
-                        onSaveDueDay(selectedDueDay)
+                        val syncedTarget = if (syncPlannedBudget && parsedPerPayment > 0.0 && previewOccurrences.isNotEmpty()) {
+                            calculatedMonthlyTotal
+                        } else null
+                        onSaveSchedule(
+                            selectedDueDay,
+                            frequency,
+                            if (frequency == BillFrequency.WEEKLY || frequency == BillFrequency.BI_WEEKLY) selectedAnchorDate.toString() else "",
+                            if (frequency == BillFrequency.MULTI_WEEKLY) selectedWeekdays.sorted().joinToString(",") else "",
+                            parsedPerPayment,
+                            syncedTarget
+                        )
                         onDismiss()
                     },
                     modifier = Modifier.fillMaxWidth().height(52.dp),
-                    shape = RoundedCornerShape(12.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0F172A)) // Dark Navy
+                    shape = RoundedCornerShape(14.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MintAccent,
+                        contentColor = MintOnAccent
+                    )
                 ) {
                     Text(
-                        text = "Save",
+                        text = "Save Recurring Schedule",
                         style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = Color.White
+                        fontWeight = FontWeight.ExtraBold
                     )
                 }
 
-                Spacer(modifier = Modifier.height(16.dp))
-
-                // Delete Due Date Button
-                TextButton(
-                    onClick = {
-                        onDeleteDueDate()
-                        onDismiss()
+                if (hadExistingSchedule) {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    TextButton(
+                        onClick = {
+                            onDeleteDueDate()
+                            onDismiss()
+                        }
+                    ) {
+                        Text(
+                            text = "Turn Off Recurring Expense",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = Color(0xFFDC2626)
+                        )
                     }
-                ) {
-                    Text(
-                        text = "Delete Due Date",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = Color(0xFFDC2626)
-                    )
                 }
 
-                Spacer(modifier = Modifier.height(16.dp))
+                Spacer(modifier = Modifier.height(12.dp))
             }
         }
     }
@@ -564,10 +859,16 @@ fun DueDateSheet(
                     TextButton(onClick = {
                         val selectedMillis = datePickerState.selectedDateMillis
                         if (selectedMillis != null) {
-                            val localDate = Instant.ofEpochMilli(selectedMillis)
+                            val picked = Instant.ofEpochMilli(selectedMillis)
                                 .atZone(ZoneOffset.UTC)
                                 .toLocalDate()
-                            selectedDueDay = localDate.dayOfMonth
+                            selectedAnchorDate = picked
+                            // Auto-fill the amount that was tracked on that date so it carries forward to every next due date!
+                            val tracked = BillScheduleUtils.findTrackedPaymentForDate(picked, itemTransactions)
+                            if (tracked != null) {
+                                perPaymentText = "%.2f".format(tracked.second)
+                                autoFilledFromLabel = "Auto-filled from ${tracked.first.format(DateTimeFormatter.ofPattern("MMM d"))} tracked payment (\$${"%,.2f".format(tracked.second)})"
+                            }
                         }
                         showCalendarPicker = false
                     }) { Text("OK") }
@@ -915,12 +1216,14 @@ fun SelectFavoritesSheet(
 fun ItemDetailSheet(
     item: EnvelopeItem,
     transactions: List<BudgetTransaction>,
+    allItemTransactions: List<BudgetTransaction> = transactions,
     unassignedFunds: Double = 0.0,
     currentDate: LocalDate = LocalDate.now(),
     onDismiss: () -> Unit,
     onEditItem: () -> Unit,
     onUpdateTargetAmount: (Double) -> Unit = {},
     onUpdateDueDay: (Int?) -> Unit = {},
+    onUpdateBillSchedule: ((dueDay: Int?, frequency: String, anchorDate: String, daysOfWeek: String, paymentAmount: Double, syncedMonthlyTarget: Double?) -> Unit)? = null,
     onUpdateName: (String) -> Unit = {},
     onUpdateNote: (String) -> Unit = {},
     onUpdateFund: (Boolean, Double, Double?) -> Unit = { _, _, _ -> },
@@ -970,17 +1273,17 @@ fun ItemDetailSheet(
     var noteState by remember(item.note) { mutableStateOf(item.note) }
     var isEditingNote by remember { mutableStateOf(false) }
 
-    val dueDayText = remember(item.dueDay) {
-        item.dueDay?.let { day ->
-            val suffix = when {
-                day in 11..13 -> "th"
-                day % 10 == 1 -> "st"
-                day % 10 == 2 -> "nd"
-                day % 10 == 3 -> "rd"
-                else -> "th"
-            }
-            "Day $day$suffix, repeats monthly"
-        } ?: "No due date set"
+    val isRecurringFixed = remember(item.dueDay, item.billFrequency, item.billAnchorDate, item.billDaysOfWeek) {
+        BillScheduleUtils.hasSchedule(item)
+    }
+    val dueDayText = remember(item.dueDay, item.billFrequency, item.billAnchorDate, item.billDaysOfWeek, item.billPaymentAmount) {
+        BillScheduleUtils.formatScheduleSummary(item)
+    }
+    val itemMonthOccurrences = remember(item, currentDate) {
+        BillScheduleUtils.getOccurrencesForMonth(item, java.time.YearMonth.from(currentDate))
+    }
+    val itemPaidByOccurrence = remember(itemMonthOccurrences, transactions) {
+        BillScheduleUtils.paidAmountForOccurrences(itemMonthOccurrences, transactions)
     }
 
     // Real-time projected balance for the keyboard bar
@@ -1161,6 +1464,81 @@ fun ItemDetailSheet(
                             }
                         }
 
+                    // 2a. Recurring / Fixed Schedule Summary Card (when recurring is enabled)
+                    if (isRecurringFixed && itemMonthOccurrences.isNotEmpty()) {
+                        item {
+                            Card(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = 16.dp, end = 16.dp, bottom = 14.dp)
+                                    .clickable { showDueDateSheet = true },
+                                shape = RoundedCornerShape(20.dp),
+                                colors = CardDefaults.cardColors(containerColor = NavyCardSurface),
+                                border = BorderStroke(1.dp, MintAccent.copy(alpha = 0.4f))
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(14.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Icon(Lucide.Repeat, contentDescription = null, tint = MintAccent, modifier = Modifier.size(16.dp))
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Text(
+                                                text = "RECURRING / FIXED SCHEDULE",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.ExtraBold,
+                                                color = MintAccent,
+                                                letterSpacing = 0.6.sp
+                                            )
+                                        }
+                                        Text(
+                                            text = "Edit",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = MintAccent
+                                        )
+                                    }
+                                    Text(
+                                        text = dueDayText,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = Color.White,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        itemMonthOccurrences.take(4).forEach { occ ->
+                                            val paidAmt = itemPaidByOccurrence[occ.occurrenceKey] ?: 0.0
+                                            val isOccPaid = occ.expectedAmount > 0.0 && paidAmt >= occ.expectedAmount - 0.01
+                                            Surface(
+                                                shape = RoundedCornerShape(8.dp),
+                                                color = if (isOccPaid) MintAccent.copy(alpha = 0.2f) else NavyTrack,
+                                                border = BorderStroke(
+                                                    1.dp,
+                                                    if (isOccPaid) MintAccent.copy(alpha = 0.55f) else NavyCardBorder
+                                                )
+                                            ) {
+                                                Text(
+                                                    text = "${occ.date.format(DateTimeFormatter.ofPattern("MMM d"))} • \$${"%,.0f".format(occ.expectedAmount)}${if (isOccPaid) " ✓" else ""}",
+                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = if (isOccPaid) MintAccent else Color.White
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     // 2b. Savings Fund Progress Card (when Rollover Fund is enabled)
                     if (item.rollover) {
                         item {
@@ -1338,24 +1716,70 @@ fun ItemDetailSheet(
 
                                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f))
 
-                                // Row 2: Due Date
+                                // Row 2: Recurring / Fixed Expense Switch + Schedule
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .clickable { showDueDateSheet = true }
-                                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                                        .padding(horizontal = 16.dp, vertical = 12.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.SpaceBetween
                                 ) {
-                                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                                        Icon(Lucide.Calendar, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(22.dp))
+                                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                        Icon(
+                                            imageVector = Lucide.Repeat,
+                                            contentDescription = null,
+                                            tint = if (isRecurringFixed) MintAccent else MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(22.dp)
+                                        )
                                         Spacer(modifier = Modifier.width(16.dp))
                                         Column {
-                                            Text("Due Date", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.bodyLarge)
-                                            Text(dueDayText, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                            ) {
+                                                Text("Recurring / Fixed", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.bodyLarge)
+                                                val badge = BillScheduleUtils.shortFrequencyBadge(item)
+                                                if (badge != null) {
+                                                    Surface(
+                                                        color = MintAccent.copy(alpha = 0.16f),
+                                                        shape = RoundedCornerShape(6.dp)
+                                                    ) {
+                                                        Text(
+                                                            text = badge,
+                                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
+                                                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
+                                                            fontWeight = FontWeight.ExtraBold,
+                                                            color = MintAccent
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                            Text(
+                                                text = if (isRecurringFixed) dueDayText else "Off • Set Monthly, Bi-Weekly, or Weekly",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = if (isRecurringFixed) Color(0xFF059669) else MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
                                         }
                                     }
-                                    Icon(Lucide.ChevronRight, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    Switch(
+                                        checked = isRecurringFixed,
+                                        onCheckedChange = { enabled ->
+                                            if (enabled) {
+                                                showDueDateSheet = true
+                                            } else {
+                                                if (onUpdateBillSchedule != null) {
+                                                    onUpdateBillSchedule(null, BillFrequency.MONTHLY, "", "", 0.0, null)
+                                                } else {
+                                                    onUpdateDueDay(null)
+                                                }
+                                            }
+                                        },
+                                        colors = SwitchDefaults.colors(
+                                            checkedThumbColor = MintOnAccent,
+                                            checkedTrackColor = MintAccent
+                                        )
+                                    )
                                 }
 
                                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f))
@@ -1768,13 +2192,33 @@ fun ItemDetailSheet(
                 if (showDueDateSheet) {
                     DueDateSheet(
                         initialDueDay = item.dueDay,
+                        initialFrequency = item.billFrequency,
+                        initialAnchorDate = item.billAnchorDate,
+                        initialDaysOfWeek = item.billDaysOfWeek,
+                        initialPaymentAmount = item.billPaymentAmount,
+                        monthlyTargetAmount = targetAmountState,
+                        itemTransactions = allItemTransactions,
                         currentDate = currentDate,
                         onDismiss = { showDueDateSheet = false },
-                        onSaveDueDay = { newDay: Int? ->
-                            onUpdateDueDay(newDay)
+                        onSaveSchedule = { newDay, newFreq, newAnchor, newDaysOfWeek, newPayAmt, syncedMonthlyTarget ->
+                            if (syncedMonthlyTarget != null && syncedMonthlyTarget > 0.0) {
+                                targetAmountState = syncedMonthlyTarget
+                            }
+                            if (onUpdateBillSchedule != null) {
+                                onUpdateBillSchedule(newDay, newFreq, newAnchor, newDaysOfWeek, newPayAmt, syncedMonthlyTarget)
+                            } else {
+                                if (syncedMonthlyTarget != null && syncedMonthlyTarget > 0.0) {
+                                    onUpdateTargetAmount(syncedMonthlyTarget)
+                                }
+                                onUpdateDueDay(newDay)
+                            }
                         },
                         onDeleteDueDate = {
-                            onUpdateDueDay(null)
+                            if (onUpdateBillSchedule != null) {
+                                onUpdateBillSchedule(null, BillFrequency.MONTHLY, "", "", 0.0, null)
+                            } else {
+                                onUpdateDueDay(null)
+                            }
                         }
                     )
                 }
@@ -1906,12 +2350,41 @@ fun EnvelopeItemEntrySheet(
     existingItems: List<EnvelopeItem> = emptyList(),
     currentDate: LocalDate = LocalDate.now(),
     onDismiss: () -> Unit,
-    onConfirm: (String, Double, Int?) -> Unit,
+    onConfirm: (
+        name: String,
+        targetAmount: Double,
+        dueDay: Int?,
+        billFrequency: String,
+        billAnchorDate: String,
+        billDaysOfWeek: String,
+        billPaymentAmount: Double
+    ) -> Unit,
     onDelete: () -> Unit
 ) {
     var name by remember { mutableStateOf(targetItem?.name ?: "") }
-    var targetAmount by remember { mutableStateOf(targetItem?.targetAmount?.let { if (it == 0.0) "" else it.toString() } ?: "") }
-    var selectedDueDay by remember { mutableStateOf(targetItem?.dueDay) }
+    var isRecurring by remember { mutableStateOf(targetItem != null && BillScheduleUtils.hasSchedule(targetItem)) }
+    var billFrequency by remember { mutableStateOf(targetItem?.billFrequency?.ifBlank { BillFrequency.MONTHLY } ?: BillFrequency.MONTHLY) }
+    var selectedDate by remember {
+        mutableStateOf(
+            try {
+                when {
+                    !targetItem?.billAnchorDate.isNullOrBlank() -> LocalDate.parse(targetItem!!.billAnchorDate.take(10))
+                    targetItem?.dueDay != null -> currentDate.withDayOfMonth(targetItem.dueDay.coerceIn(1, currentDate.lengthOfMonth()))
+                    else -> currentDate
+                }
+            } catch (_: Exception) {
+                currentDate
+            }
+        )
+    }
+    var targetAmount by remember {
+        val initialVal = when {
+            targetItem != null && BillScheduleUtils.hasSchedule(targetItem) && targetItem.billPaymentAmount > 0.0 -> targetItem.billPaymentAmount
+            targetItem != null && targetItem.targetAmount > 0.0 -> targetItem.targetAmount
+            else -> 0.0
+        }
+        mutableStateOf(if (initialVal > 0.0) "%.2f".format(initialVal) else "")
+    }
 
     val isDuplicateName = remember(name, existingItems, targetItem) {
         val trimmed = name.trim()
@@ -1921,10 +2394,9 @@ fun EnvelopeItemEntrySheet(
     }
 
     var showDatePicker by remember { mutableStateOf(false) }
-    
-    val initialMillis = remember(currentDate, selectedDueDay) {
-        val day = (selectedDueDay ?: 1).coerceIn(1, currentDate.lengthOfMonth())
-        currentDate.withDayOfMonth(day)
+
+    val initialMillis = remember(selectedDate) {
+        selectedDate
             .atStartOfDay(ZoneOffset.UTC)
             .toInstant()
             .toEpochMilli()
@@ -1937,6 +2409,27 @@ fun EnvelopeItemEntrySheet(
     val focusManager = LocalFocusManager.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val commaTransformation = remember { ThousandsSeparatorTransformation() }
+
+    val enteredAmt = targetAmount.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
+    val previewYM = remember(currentDate) { java.time.YearMonth.from(currentDate) }
+    val previewOccurrences = remember(isRecurring, billFrequency, selectedDate, enteredAmt, previewYM) {
+        if (!isRecurring) emptyList()
+        else {
+            val previewItem = EnvelopeItem(
+                targetAmount = enteredAmt,
+                dueDay = selectedDate.dayOfMonth,
+                billFrequency = billFrequency,
+                billAnchorDate = selectedDate.toString(),
+                billPaymentAmount = enteredAmt
+            )
+            BillScheduleUtils.getOccurrencesForMonth(previewItem, previewYM)
+        }
+    }
+    val computedMonthlyTotal = remember(isRecurring, previewOccurrences, enteredAmt) {
+        if (isRecurring && previewOccurrences.isNotEmpty() && enteredAmt > 0.0) {
+            kotlin.math.round(enteredAmt * previewOccurrences.size * 100.0) / 100.0
+        } else enteredAmt
+    }
 
     val isFormValid by remember {
         derivedStateOf {
@@ -1954,8 +2447,8 @@ fun EnvelopeItemEntrySheet(
     ) {
         CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
             Column(
-                modifier = Modifier.padding(16.dp).verticalScroll(rememberScrollState()).padding(bottom = 32.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp)
+                modifier = Modifier.padding(16.dp).verticalScroll(rememberScrollState()).navigationBarsPadding().padding(bottom = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
                 Text(
                     text = if (targetItem != null) "Edit Item ($monthShort)" else "Add New Item ($monthShort)",
@@ -1966,7 +2459,7 @@ fun EnvelopeItemEntrySheet(
                 OutlinedTextField(
                     value = name,
                     onValueChange = { name = it },
-                    label = { Text("Item Name (e.g., Rent, Groceries)") },
+                    label = { Text("Item Name (e.g., Mortgage, Groceries)") },
                     modifier = Modifier.fillMaxWidth(),
                     isError = isDuplicateName,
                     supportingText = {
@@ -1989,58 +2482,159 @@ fun EnvelopeItemEntrySheet(
                             targetAmount = input
                         }
                     },
-                    label = { Text("Planned Amount") },
+                    label = { Text(if (isRecurring) "Per-Payment Amount" else "Planned Monthly Amount") },
                     placeholder = { Text("$0.00", color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)) },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Next),
-                    keyboardActions = KeyboardActions(onNext = { focusManager.moveFocus(FocusDirection.Down) }),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal, imeAction = ImeAction.Done),
                     visualTransformation = commaTransformation,
                     modifier = Modifier.fillMaxWidth(),
                     singleLine = true
                 )
 
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { showDatePicker = true }
+                // Recurring / Fixed Expense Switch Card
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(16.dp),
+                    color = if (isRecurring) NavyCardSurface else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                    border = BorderStroke(1.dp, if (isRecurring) MintAccent.copy(alpha = 0.45f) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
                 ) {
-                    OutlinedTextField(
-                        value = selectedDueDay?.let { "Day $it ($monthShort $it)" } ?: "",
-                        onValueChange = { },
-                        label = { Text("Due Date in $monthName") },
-                        placeholder = { Text("Select due day", color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)) },
-                        readOnly = true,
-                        enabled = false,
-                        modifier = Modifier.fillMaxWidth(),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            disabledTextColor = MaterialTheme.colorScheme.onSurface,
-                            disabledBorderColor = MaterialTheme.colorScheme.outline,
-                            disabledPlaceholderColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
-                            disabledLabelColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                            disabledLeadingIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                            disabledTrailingIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                            disabledSupportingTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                        ),
-                        trailingIcon = {
-                            IconButton(onClick = { showDatePicker = true }) {
-                                Icon(Lucide.Calendar, contentDescription = "Select or Change Due Date")
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(
+                                modifier = Modifier.weight(1f).padding(end = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Lucide.Repeat,
+                                    contentDescription = null,
+                                    tint = if (isRecurring) MintAccent else MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Column {
+                                    Text(
+                                        text = "Recurring / Fixed Expense",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (isRecurring) Color.White else MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Text(
+                                        text = if (isRecurring) "Adds due dates to Calendar & Paycheck Planner" else "Turn on for bills like Mortgage, Rent, or Phone",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (isRecurring) NavyTextMuted else MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
                             }
-                        },
-                        supportingText = { Text("Recurring bill due day for $monthName") }
-                    )
+                            Switch(
+                                checked = isRecurring,
+                                onCheckedChange = { isRecurring = it },
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = MintOnAccent,
+                                    checkedTrackColor = MintAccent
+                                )
+                            )
+                        }
+
+                        if (isRecurring) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(NavyTrack.copy(alpha = 0.7f))
+                                    .padding(3.dp),
+                                horizontalArrangement = Arrangement.spacedBy(3.dp)
+                            ) {
+                                listOf(
+                                    BillFrequency.MONTHLY to "Monthly",
+                                    BillFrequency.BI_WEEKLY to "Every 2 Wks",
+                                    BillFrequency.WEEKLY to "Weekly"
+                                ).forEach { (code, label) ->
+                                    val chosen = billFrequency == code
+                                    Box(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(if (chosen) MintAccent else Color.Transparent)
+                                            .clickable { billFrequency = code }
+                                            .padding(vertical = 7.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = label,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            color = if (chosen) MintOnAccent else Color.White
+                                        )
+                                    }
+                                }
+                            }
+
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(NavyTrack.copy(alpha = 0.55f))
+                                    .clickable { showDatePicker = true }
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column {
+                                    Text(
+                                        text = if (billFrequency == BillFrequency.MONTHLY) "Due Day ($monthName)" else "Start / Next Payment Date",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = NavyTextMuted
+                                    )
+                                    Text(
+                                        text = selectedDate.format(DateTimeFormatter.ofPattern("MMM d, yyyy")),
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = MintAccent
+                                    )
+                                }
+                                Icon(Lucide.Calendar, contentDescription = "Pick Date", tint = MintAccent, modifier = Modifier.size(18.dp))
+                            }
+
+                            if (previewOccurrences.isNotEmpty() && enteredAmt > 0.0) {
+                                val datesStr = previewOccurrences.joinToString(", ") { it.date.format(DateTimeFormatter.ofPattern("MMM d")) }
+                                Text(
+                                    text = "$monthShort: ${previewOccurrences.size} payment${if (previewOccurrences.size == 1) "" else "s"} ($datesStr) = \$${"%,.2f".format(computedMonthlyTotal)}/mo",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MintAccent
+                                )
+                            }
+                        }
+                    }
                 }
 
                 Button(
-                    onClick = { 
+                    onClick = {
                         onConfirm(
-                            name, 
-                            targetAmount.toDoubleOrNull() ?: 0.0,
-                            selectedDueDay
-                        ) 
+                            name,
+                            computedMonthlyTotal,
+                            if (isRecurring) selectedDate.dayOfMonth else null,
+                            if (isRecurring) billFrequency else BillFrequency.MONTHLY,
+                            if (isRecurring && (billFrequency == BillFrequency.BI_WEEKLY || billFrequency == BillFrequency.WEEKLY)) selectedDate.toString() else "",
+                            "",
+                            if (isRecurring) enteredAmt else 0.0
+                        )
                     },
                     enabled = isFormValid,
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier.fillMaxWidth().height(48.dp),
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MintAccent,
+                        contentColor = MintOnAccent
+                    )
                 ) {
-                    Text(if (targetItem != null) "Update Item" else "Save Item")
+                    Text(if (targetItem != null) "Update Item" else "Save Item", fontWeight = FontWeight.ExtraBold)
                 }
 
                 if (targetItem != null) {
@@ -2066,24 +2660,15 @@ fun EnvelopeItemEntrySheet(
                     TextButton(onClick = {
                         val selectedMillis = datePickerState.selectedDateMillis
                         if (selectedMillis != null) {
-                            val localDate = Instant.ofEpochMilli(selectedMillis)
+                            selectedDate = Instant.ofEpochMilli(selectedMillis)
                                 .atZone(ZoneOffset.UTC)
                                 .toLocalDate()
-                            selectedDueDay = localDate.dayOfMonth
                         }
                         showDatePicker = false
                     }) { Text("OK") }
                 },
                 dismissButton = {
-                    Row {
-                        if (selectedDueDay != null) {
-                            TextButton(onClick = {
-                                selectedDueDay = null
-                                showDatePicker = false
-                            }) { Text("Clear Date") }
-                        }
-                        TextButton(onClick = { showDatePicker = false }) { Text("Cancel") }
-                    }
+                    TextButton(onClick = { showDatePicker = false }) { Text("Cancel") }
                 }
             ) {
                 DatePicker(state = datePickerState)

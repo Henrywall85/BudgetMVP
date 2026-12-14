@@ -350,4 +350,78 @@ class ReconciliationAndImportTest {
         assertEquals(2000.0, estimatedStream.getEffectiveMonthlyIncome(ym, receivedForStream = 1200.0), 0.001)
         assertEquals(2750.0, estimatedStream.getEffectiveMonthlyIncome(ym, receivedForStream = 2750.0), 0.001)
     }
+
+    @Test
+    fun bankNotificationParser_classifiesTelusBillReceiptAsExpenseNotIncome() {
+        val telusReceipt = BankNotificationParser.parse(
+            packageName = "com.google.android.gm",
+            title = "TELUS",
+            text = "Thank you! We received your payment of $95.40 for your Internet account."
+        )
+        assertNotNull(telusReceipt)
+        assertEquals("EXPENSE", telusReceipt!!.type)
+        assertEquals(95.40, telusReceipt.amount, 0.01)
+
+        val telusBillDue = BankNotificationParser.parse(
+            packageName = "com.google.android.gm",
+            title = "TELUS",
+            text = "Your amount due is $95.40 on Dec 28."
+        )
+        assertNotNull(telusBillDue)
+        assertEquals("EXPENSE", telusBillDue!!.type)
+        assertEquals(95.40, telusBillDue.amount, 0.01)
+
+        val realIncome = BankNotificationParser.parse(
+            packageName = "com.td",
+            title = "Interac e-Transfer",
+            text = "You received $250.00 from Alex Smith."
+        )
+        assertNotNull(realIncome)
+        assertEquals("INCOME", realIncome!!.type)
+        assertEquals(250.00, realIncome.amount, 0.01)
+    }
+
+    @Test
+    fun csvAndMatcher_consumesDuplicatesOneToOneAndReadsEndingBalance() {
+        val existingCoffee = BudgetTransaction(
+            id = "tx_coffee_1",
+            date = "2026-12-12",
+            amount = 5.25,
+            type = TransactionType.EXPENSE,
+            merchant = "Tim Hortons",
+            reconcileStatus = ReconcileStatus.RECONCILED
+        )
+        val existingGas = BudgetTransaction(
+            id = "tx_prev_day",
+            date = "2026-12-12",
+            amount = 20.00,
+            type = TransactionType.EXPENSE,
+            merchant = "Tim Hortons",
+            reconcileStatus = ReconcileStatus.RECONCILED
+        )
+
+        // Newest-first CSV with Balance column:
+        // - Dec 13 Shell $20.00 (different merchant than Dec 12 Tim Hortons $20 -> MUST NOT be dup!)
+        // - Two Dec 12 Tim Hortons $5.25 coffees when only 1 exists -> 1st is dup, 2nd is NOT dup!
+        val csv = """
+            Date,Description,Debit,Credit,Balance
+            2026-12-13,SHELL OIL #104,20.00,,1480.00
+            2026-12-12,TIM HORTONS #11,5.25,,1500.00
+            2026-12-12,TIM HORTONS #11,5.25,,1505.25
+        """.trimIndent()
+
+        val result = CsvStatementParser.parseCsv(
+            csvContent = csv,
+            existingTransactions = listOf(existingCoffee, existingGas)
+        )
+
+        assertEquals(1480.00, result.detectedEndingBalance ?: -1.0, 0.001)
+        val shellRow = result.rows.first { it.merchant.contains("Shell", ignoreCase = true) }
+        assertFalse(shellRow.isProbableDuplicate)
+
+        val coffeeRows = result.rows.filter { it.merchant.contains("Tim", ignoreCase = true) }
+        assertEquals(2, coffeeRows.size)
+        assertEquals(1, coffeeRows.count { it.isProbableDuplicate })
+        assertEquals(1, coffeeRows.count { !it.isProbableDuplicate })
+    }
 }

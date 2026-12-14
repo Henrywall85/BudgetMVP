@@ -860,6 +860,7 @@ fun TransactionsScreen(
                 parseResult = result,
                 itemById = allItems,
                 categoriesWithItems = categoriesWithItems,
+                currentClearedBalance = bankSummary.clearedBalance,
                 onLearnPayeeRule = onLearnPayeeRule,
                 onDismiss = { csvParseResult = null },
                 onConfirmImport = { selectedRows, autoCreate ->

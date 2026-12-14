@@ -42,6 +42,8 @@ import com.henry.budgetmvp.ui.theme.NavyCardSurface
 import com.henry.budgetmvp.ui.theme.NavyHeader
 import com.henry.budgetmvp.ui.theme.NavyTextMuted
 import com.henry.budgetmvp.ui.theme.NavyTrack
+import com.henry.budgetmvp.util.BillOccurrence
+import com.henry.budgetmvp.util.BillScheduleUtils
 import com.henry.budgetmvp.util.calculatePayDaysForMonth
 import java.time.LocalDate
 import java.time.YearMonth
@@ -141,24 +143,25 @@ fun HomeScreen(
         count
     }
     
-    // Calculate upcoming bills due within 7 days (Top 3)
-    val upcomingBills = remember(categoriesWithItems, filteredTransactions, today) {
-        categoriesWithItems.flatMap { it.items }
-            .filter { item -> 
-                val due = item.dueDay ?: return@filter false
-                val spent = filteredTransactions.asSequence()
-                    .filter { tx ->
-                        tx.type == TransactionType.EXPENSE && (
-                            tx.itemId == item.id ||
-                            (tx.merchant.isNotBlank() && tx.merchant.trim().equals(item.name.trim(), ignoreCase = true))
-                        )
-                    }
-                    .sumOf { it.amount }
-                val daysUntil = due - today.dayOfMonth
-                daysUntil in 0..7 && spent < item.targetAmount
-            }
-            .sortedBy { it.dueDay }
-            .take(3)
+    // Calculate upcoming bill occurrences due within the next 14 days (Top 5),
+    // properly supporting monthly, bi-weekly, weekly, and multi-weekly bills.
+    val upcomingBillOccurrences = remember(categoriesWithItems, filteredTransactions, today) {
+        val currentYM = YearMonth.from(today)
+        val scheduledItems = categoriesWithItems.flatMap { it.items }.filter { BillScheduleUtils.hasSchedule(it) }
+        val occs = scheduledItems.flatMap { BillScheduleUtils.getOccurrencesForMonth(it, currentYM) }
+        val paidMap = BillScheduleUtils.paidAmountForOccurrences(occs, filteredTransactions)
+
+        occs.mapNotNull { occ ->
+            val daysUntil = java.time.temporal.ChronoUnit.DAYS.between(today, occ.date)
+            if (daysUntil !in 0L..14L) return@mapNotNull null
+            val paid = paidMap[occ.occurrenceKey] ?: 0.0
+            val isPaid = occ.expectedAmount > 0.0 && paid >= occ.expectedAmount * 0.45
+            if (isPaid) return@mapNotNull null
+            val remaining = (occ.expectedAmount - paid).coerceAtLeast(0.0)
+            Triple(occ, remaining, daysUntil.toInt())
+        }
+            .sortedBy { it.first.date }
+            .take(5)
     }
 
     val nextPayPeriodInfo = remember(incomeStreams, today) {
@@ -479,7 +482,7 @@ fun HomeScreen(
                             letterSpacing = 0.5.sp
                         )
                         Text(
-                            text = "${upcomingBills.size} due soon",
+                            text = "${upcomingBillOccurrences.size} due soon",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Black,
                             color = Color.White
@@ -644,7 +647,7 @@ fun HomeScreen(
             }
 
             // 6. UPCOMING BILLS LIST
-            if (upcomingBills.isNotEmpty()) {
+            if (upcomingBillOccurrences.isNotEmpty()) {
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(18.dp),
@@ -674,9 +677,8 @@ fun HomeScreen(
 
                         Spacer(modifier = Modifier.height(10.dp))
 
-                        upcomingBills.forEachIndexed { idx, item ->
-                            val spent = filteredTransactions.filter { it.itemId == item.id }.sumOf { it.amount }
-                            val remaining = (item.targetAmount - spent).coerceAtLeast(0.0)
+                        upcomingBillOccurrences.forEachIndexed { idx, (occ, remaining, daysUntilDue) ->
+                            val item = occ.item
 
                             Row(
                                 modifier = Modifier
@@ -707,16 +709,47 @@ fun HomeScreen(
                                     Spacer(modifier = Modifier.width(12.dp))
                                     Column {
                                         Text(
-                                            text = item.name,
+                                            text = if (occ.totalOccurrencesInMonth > 1) {
+                                                "${item.name} (${occ.occurrenceIndex}/${occ.totalOccurrencesInMonth})"
+                                            } else item.name,
                                             fontWeight = FontWeight.Bold,
                                             style = MaterialTheme.typography.bodyMedium,
-                                            color = Color.White
+                                            color = Color.White,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
                                         )
-                                        Text(
-                                            text = "Due Day ${item.dueDay}",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = NavyTextMuted
-                                        )
+                                        val countdownText = when (daysUntilDue) {
+                                            0 -> "Due Today"
+                                            1 -> "Tomorrow"
+                                            else -> "In $daysUntilDue days"
+                                        }
+                                        val badgeColor = when {
+                                            daysUntilDue <= 0 -> CoralSoft
+                                            daysUntilDue <= 3 -> Color(0xFFFBBF24)
+                                            else -> MintAccent
+                                        }
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            Text(
+                                                text = "Day ${occ.dayOfMonth}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = NavyTextMuted
+                                            )
+                                            Surface(
+                                                color = badgeColor.copy(alpha = 0.16f),
+                                                shape = RoundedCornerShape(6.dp)
+                                            ) {
+                                                Text(
+                                                    text = countdownText,
+                                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = badgeColor,
+                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                                                )
+                                            }
+                                        }
                                     }
                                 }
 
@@ -728,7 +761,7 @@ fun HomeScreen(
                                             color = Color.White
                                         )
                                         Text(
-                                            text = "Remaining",
+                                            text = "Due",
                                             style = MaterialTheme.typography.labelSmall,
                                             color = NavyTextMuted
                                         )
@@ -750,7 +783,7 @@ fun HomeScreen(
                                 }
                             }
 
-                            if (idx < upcomingBills.lastIndex) {
+                            if (idx < upcomingBillOccurrences.lastIndex) {
                                 HorizontalDivider(color = NavyCardBorder)
                             }
                         }

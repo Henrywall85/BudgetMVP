@@ -20,6 +20,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -119,13 +120,67 @@ fun AppNavigation(
     val pendingInvites by viewModel.pendingInvites.collectAsState()
     val hasAnyBudgetData by viewModel.hasAnyBudgetData.collectAsState()
     val isSyncing by viewModel.isSyncing.collectAsState()
+    val isInitialSyncComplete by viewModel.isInitialSyncComplete.collectAsState()
     val userProfile by viewModel.userProfile.collectAsState()
 
     val coroutineScope = rememberCoroutineScope()
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
+    val context = LocalContext.current
+    val setupPrefs = remember(context) {
+        context.getSharedPreferences("budgetquest_onboarding_prefs", android.content.Context.MODE_PRIVATE)
+    }
 
     var currentScreen by remember { mutableStateOf(if (user != null) Screen.HOME else Screen.LOGIN) }
     var isUncategorizedBubblesOpen by remember { mutableStateOf(false) }
+    var launchedWizardFromSignup by remember { mutableStateOf(false) }
+    var showOnboardingPopup by remember { mutableStateOf(false) }
+    var wizardOpenedManually by remember { mutableStateOf(false) }
+    var dismissedCleanSlateInSession by remember(user?.uid) { mutableStateOf(false) }
+    var showAppTour by remember { mutableStateOf(false) }
+    var appTourStepIndex by remember { mutableIntStateOf(0) }
+
+    fun markSetupCompleted(uid: String?) {
+        if (!uid.isNullOrBlank()) {
+            setupPrefs.edit().putBoolean("setup_wizard_done_$uid", true).apply()
+        }
+    }
+
+    fun isSetupCompleted(uid: String?): Boolean {
+        if (uid.isNullOrBlank()) return true
+        return setupPrefs.getBoolean("setup_wizard_done_$uid", false)
+    }
+
+    fun markTourCompleted(uid: String?) {
+        if (!uid.isNullOrBlank()) {
+            setupPrefs.edit().putBoolean("app_tour_done_$uid", true).apply()
+        }
+    }
+
+    fun isTourCompleted(uid: String?): Boolean {
+        if (uid.isNullOrBlank()) return true
+        return setupPrefs.getBoolean("app_tour_done_$uid", false)
+    }
+
+    fun resetOnboardingFlags(uid: String?) {
+        if (!uid.isNullOrBlank()) {
+            setupPrefs.edit()
+                .putBoolean("setup_wizard_done_$uid", false)
+                .putBoolean("app_tour_done_$uid", false)
+                .apply()
+        }
+    }
+
+    // Keep live screen synchronized as the user steps through the Interactive App Tour
+    LaunchedEffect(showAppTour, appTourStepIndex) {
+        if (showAppTour) {
+            val target = LIVE_APP_TOUR_STOPS
+                .getOrNull(appTourStepIndex.coerceIn(0, LIVE_APP_TOUR_STOPS.lastIndex))
+                ?.targetScreen
+            if (target != null && currentScreen != target) {
+                currentScreen = target
+            }
+        }
+    }
 
     LaunchedEffect(currentScreen) {
         isUncategorizedBubblesOpen = false
@@ -140,8 +195,50 @@ fun AppNavigation(
     LaunchedEffect(user) {
         if (user == null) {
             currentScreen = Screen.LOGIN
+            launchedWizardFromSignup = false
+            showOnboardingPopup = false
+            showAppTour = false
         } else if ((currentScreen == Screen.LOGIN) || (currentScreen == Screen.SIGNUP)) {
-            currentScreen = Screen.HOME
+            if (launchedWizardFromSignup) {
+                currentScreen = Screen.BUDGET
+                wizardOpenedManually = false
+                showOnboardingPopup = true
+            } else {
+                currentScreen = Screen.HOME
+            }
+        }
+    }
+
+    val isWaitingForCleanSlateCheck = user != null &&
+        !isInitialSyncComplete &&
+        !hasAnyBudgetData &&
+        streams.isEmpty() &&
+        categoriesWithItems.isEmpty() &&
+        transactions.isEmpty() &&
+        currentScreen != Screen.LOGIN &&
+        currentScreen != Screen.SIGNUP &&
+        !showOnboardingPopup
+
+    val isCleanSlate = user != null &&
+        isInitialSyncComplete &&
+        !isSyncing &&
+        !hasAnyBudgetData &&
+        streams.isEmpty() &&
+        categoriesWithItems.isEmpty() &&
+        transactions.isEmpty()
+
+    // Automatically detect a clean slate (brand-new account OR after "Start from scratch")
+    // and open the step-by-step pop-up onboarding right over the app.
+    LaunchedEffect(isCleanSlate, dismissedCleanSlateInSession, currentScreen, showAppTour, showOnboardingPopup) {
+        val isOnMainAppScreen = currentScreen == Screen.HOME ||
+            currentScreen == Screen.BUDGET ||
+            currentScreen == Screen.CALENDAR ||
+            currentScreen == Screen.TRANSACTIONS ||
+            currentScreen == Screen.INCOME
+        if (isCleanSlate && !dismissedCleanSlateInSession && isOnMainAppScreen && !showAppTour && !showOnboardingPopup) {
+            wizardOpenedManually = false
+            currentScreen = Screen.BUDGET
+            showOnboardingPopup = true
         }
     }
 
@@ -221,6 +318,16 @@ fun AppNavigation(
     var editingTransaction by remember { mutableStateOf<BudgetTransaction?>(null) }
     var pendingApprovalCaptureId by remember { mutableStateOf<String?>(null) }
     var reconciledEditWarningTarget by remember { mutableStateOf<BudgetTransaction?>(null) }
+    var pendingPastMonthAction by remember { mutableStateOf<(() -> Unit)?>(null) }
+    val unlockedPastMonths = remember { mutableStateListOf<String>() }
+
+    val guardPastMonthEdit: (() -> Unit) -> Unit = { action ->
+        if (currentYearMonth.isBefore(YearMonth.now()) && !unlockedPastMonths.contains(currentMonthYear)) {
+            pendingPastMonthAction = action
+        } else {
+            action()
+        }
+    }
 
     val requestEditTransaction: (BudgetTransaction) -> Unit = { tx ->
         if (tx.reconcileStatus == ReconcileStatus.RECONCILED) {
@@ -249,8 +356,26 @@ fun AppNavigation(
         }
     }
 
-    val isOverlayScreen = currentScreen == Screen.HOUSEHOLD || currentScreen == Screen.SETTINGS || currentScreen == Screen.INCOME || currentScreen == Screen.RECONCILE
-    val showDrawer = currentScreen != Screen.LOGIN && currentScreen != Screen.SIGNUP
+    val isOverlayScreen = currentScreen == Screen.HOUSEHOLD || currentScreen == Screen.SETTINGS || currentScreen == Screen.INCOME || currentScreen == Screen.RECONCILE || showOnboardingPopup
+    val showDrawer = currentScreen != Screen.LOGIN && currentScreen != Screen.SIGNUP && !showOnboardingPopup
+
+    // Ensure drawer is closed whenever entering a full-screen flow (never collapse drawerContent to 0px,
+    // because Material3 ModalNavigationDrawer activates an invisible full-screen touch-blocking Scrim when width == 0!)
+    LaunchedEffect(showDrawer) {
+        if (!showDrawer && drawerState.isOpen) {
+            drawerState.close()
+        }
+    }
+
+    BackHandler(enabled = showAppTour) {
+        markTourCompleted(user?.uid)
+        showAppTour = false
+    }
+    BackHandler(enabled = showOnboardingPopup) {
+        markSetupCompleted(user?.uid)
+        dismissedCleanSlateInSession = true
+        showOnboardingPopup = false
+    }
 
     BackHandler(enabled = currentScreen == Screen.INCOME) {
         currentScreen = Screen.BUDGET
@@ -267,7 +392,6 @@ fun AppNavigation(
             drawerState = drawerState,
             gesturesEnabled = showDrawer && (currentScreen == Screen.HOME || currentScreen == Screen.BUDGET) && !isOverlayScreen,
             drawerContent = {
-                if (showDrawer) {
                     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
                         ModalDrawerSheet(
                             modifier = Modifier.width(310.dp),
@@ -374,6 +498,31 @@ fun AppNavigation(
                             )
                             
                             NavigationDrawerItem(
+                                label = { Text("Guided Budget Setup", fontWeight = FontWeight.Medium) },
+                                selected = showOnboardingPopup,
+                                onClick = {
+                                    wizardOpenedManually = true
+                                    showOnboardingPopup = true
+                                    coroutineScope.launch { drawerState.close() }
+                                },
+                                icon = { Icon(Lucide.WandSparkles, contentDescription = null, tint = MintAccent, modifier = Modifier.size(22.dp)) },
+                                modifier = Modifier.padding(NavigationDrawerItemDefaults.ItemPadding)
+                            )
+
+                            NavigationDrawerItem(
+                                label = { Text("Interactive App Tour", fontWeight = FontWeight.Medium) },
+                                selected = showAppTour,
+                                onClick = {
+                                    appTourStepIndex = 0
+                                    showAppTour = true
+                                    currentScreen = LIVE_APP_TOUR_STOPS.first().targetScreen
+                                    coroutineScope.launch { drawerState.close() }
+                                },
+                                icon = { Icon(Lucide.Compass, contentDescription = null, tint = MintAccent, modifier = Modifier.size(22.dp)) },
+                                modifier = Modifier.padding(NavigationDrawerItemDefaults.ItemPadding)
+                            )
+
+                            NavigationDrawerItem(
                                 label = { Text("App Settings", fontWeight = FontWeight.Medium) },
                                 selected = currentScreen == Screen.SETTINGS,
                                 onClick = { 
@@ -451,13 +600,13 @@ fun AppNavigation(
                             Spacer(modifier = Modifier.navigationBarsPadding().height(16.dp))
                         }
                     }
-                }
             }
         ) {
             CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                Box(modifier = Modifier.fillMaxSize()) {
                 Scaffold(
                     bottomBar = {
-                        if (currentScreen != Screen.LOGIN && currentScreen != Screen.SIGNUP && currentScreen != Screen.RECONCILE) {
+                        if (!isWaitingForCleanSlateCheck && currentScreen != Screen.LOGIN && currentScreen != Screen.SIGNUP && currentScreen != Screen.RECONCILE && currentScreen != Screen.FIRST_TIME_SETUP) {
                             AnimatedVisibility(
                                 visible = !isUncategorizedBubblesOpen,
                                 enter = fadeIn(animationSpec = tween(400, easing = androidx.compose.animation.core.FastOutSlowInEasing)) + slideInVertically(initialOffsetY = { it }, animationSpec = tween(400, easing = androidx.compose.animation.core.FastOutSlowInEasing)),
@@ -623,12 +772,26 @@ fun AppNavigation(
                                     loading = authLoading,
                                     errorMessage = authError,
                                     onSignupClick = { fullName, email, password ->
+                                        launchedWizardFromSignup = true
                                         authViewModel.signUp(fullName, email, password) { success ->
-                                            if (success) currentScreen = Screen.HOME
+                                            if (success) {
+                                                wizardOpenedManually = false
+                                                currentScreen = Screen.BUDGET
+                                                showOnboardingPopup = true
+                                            } else {
+                                                launchedWizardFromSignup = false
+                                            }
                                         }
                                     },
                                     onNavigateToLogin = { currentScreen = Screen.LOGIN }
                                 )
+                            }
+                            Screen.FIRST_TIME_SETUP -> {
+                                // Legacy route fallback; onboarding renders as a focused pop-up overlay over Budget
+                                LaunchedEffect(Unit) {
+                                    currentScreen = Screen.BUDGET
+                                    showOnboardingPopup = true
+                                }
                             }
                             Screen.HOUSEHOLD -> {
                                 val members by viewModel.householdMembers.collectAsState()
@@ -653,12 +816,27 @@ fun AppNavigation(
                                     payeeRules = payeeRules,
                                     onDeletePayeeRule = { rule -> viewModel.deletePayeeRule(rule) },
                                     onNavigateToReconcile = { currentScreen = Screen.RECONCILE },
+                                    onOpenGuidedSetup = {
+                                        wizardOpenedManually = true
+                                        currentScreen = Screen.BUDGET
+                                        showOnboardingPopup = true
+                                    },
+                                    onStartAppTour = {
+                                        appTourStepIndex = 0
+                                        showAppTour = true
+                                        currentScreen = LIVE_APP_TOUR_STOPS.first().targetScreen
+                                    },
                                     onInjectSampleCapture = { viewModel.injectSampleCapturedNotification() },
                                     onNavigateBack = { currentScreen = Screen.HOME },
                                     onNavigateToHousehold = { currentScreen = Screen.HOUSEHOLD },
                                     onStartFromScratch = { 
                                         viewModel.resetAllHouseholdData()
-                                        currentScreen = Screen.HOME
+                                        resetOnboardingFlags(user?.uid)
+                                        dismissedCleanSlateInSession = false
+                                        wizardOpenedManually = false
+                                        showAppTour = false
+                                        currentScreen = Screen.BUDGET
+                                        showOnboardingPopup = true
                                     },
                                     onClearAllTransactions = { viewModel.clearAllTransactions() },
                                     onManualSync = { viewModel.manualSync() }
@@ -730,6 +908,7 @@ fun AppNavigation(
                                     categoriesWithItems = categoriesWithItems,
                                     filteredTransactions = filteredTransactions,
                                     hasAnyBudgetData = hasAnyBudgetData,
+                                    forceShowBudget = forceShowBudgetForMonth == currentMonthYear,
                                     isSyncing = isSyncing,
                                     versionName = versionName,
                                     collapsedCategories = collapsedCategories,
@@ -752,28 +931,44 @@ fun AppNavigation(
                                         viewModel.copyBudget(prevMonth, currentMonthYear)
                                         forceShowBudgetForMonth = currentMonthYear
                                     },
-                                    onStartFromScratch = { forceShowBudgetForMonth = currentMonthYear },
+                                    onStartFromScratch = {
+                                        guardPastMonthEdit {
+                                            forceShowBudgetForMonth = currentMonthYear
+                                        }
+                                    },
+                                    onOpenGuidedSetup = {
+                                        wizardOpenedManually = true
+                                        showOnboardingPopup = true
+                                    },
                                     onAddIncome = {
-                                        currentScreen = Screen.INCOME
-                                        editingStream = null
-                                        showIncomeSheet = true
+                                        guardPastMonthEdit {
+                                            currentScreen = Screen.INCOME
+                                            editingStream = null
+                                            showIncomeSheet = true
+                                        }
                                     },
                                     onEditIncome = { stream ->
                                         selectedStreamForDetail = stream
                                         showIncomeDetailSheet = true
                                     },
                                     onAddCategory = {
-                                        editingCategory = null
-                                        showCategorySheet = true
+                                        guardPastMonthEdit {
+                                            editingCategory = null
+                                            showCategorySheet = true
+                                        }
                                     },
                                     onEditCategory = { category ->
-                                        editingCategory = category
-                                        showCategorySheet = true
+                                        guardPastMonthEdit {
+                                            editingCategory = category
+                                            showCategorySheet = true
+                                        }
                                     },
                                     onAddItem = { categoryId ->
-                                        activeCategoryId = categoryId
-                                        editingItem = null
-                                        showItemSheet = true
+                                        guardPastMonthEdit {
+                                            activeCategoryId = categoryId
+                                            editingItem = null
+                                            showItemSheet = true
+                                        }
                                     },
                                     onEditItem = { item ->
                                         selectedItemForDetail = item
@@ -826,8 +1021,10 @@ fun AppNavigation(
                                         viewModel.setMonthYear(currentDate.format(DateTimeFormatter.ofPattern("yyyy-MM")))
                                     },
                                     onAddIncome = {
-                                        editingStream = null
-                                        showIncomeSheet = true
+                                        guardPastMonthEdit {
+                                            editingStream = null
+                                            showIncomeSheet = true
+                                        }
                                     },
                                     onEditIncome = { stream ->
                                         selectedStreamForDetail = stream
@@ -870,11 +1067,16 @@ fun AppNavigation(
                                 CalendarScreen(
                                     categoriesWithItems = categoriesWithItems,
                                     filteredTransactions = filteredTransactions,
+                                    allTransactions = transactions,
+                                    payeeRules = payeeRules,
                                     streams = streams,
                                     currentDate = currentDate,
                                     checkingBuffer = userProfile?.checkingBuffer ?: 0.0,
                                     bankBalanceSummary = calendarBankSummary,
                                     onOpenReconcile = { currentScreen = Screen.RECONCILE },
+                                    onApplyRecurringBills = { bills ->
+                                        viewModel.applyRecurringBillsToCalendar(bills)
+                                    },
                                     onUpdateCheckingBuffer = { newBuffer ->
                                         viewModel.updateCheckingBuffer(newBuffer)
                                     },
@@ -884,6 +1086,10 @@ fun AppNavigation(
                                     },
                                     onNextMonth = { 
                                         currentDate = currentDate.plusMonths(1)
+                                        viewModel.setMonthYear(currentDate.format(DateTimeFormatter.ofPattern("yyyy-MM")))
+                                    },
+                                    onJumpToCurrentMonth = {
+                                        currentDate = LocalDate.now()
                                         viewModel.setMonthYear(currentDate.format(DateTimeFormatter.ofPattern("yyyy-MM")))
                                     },
                                     onEditItem = { item ->
@@ -981,7 +1187,98 @@ fun AppNavigation(
                             }
                         }
                         }
+
+                        if (isWaitingForCleanSlateCheck) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .background(NavyHeader),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                                ) {
+                                    CircularProgressIndicator(
+                                        color = MintAccent,
+                                        strokeWidth = 3.dp,
+                                        modifier = Modifier.size(36.dp)
+                                    )
+                                    Text(
+                                        text = "Preparing your workspace...",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = NavyTextMuted
+                                    )
+                                }
+                            }
+                        }
+
+                        if (showAppTour && !showOnboardingPopup && currentScreen != Screen.LOGIN && currentScreen != Screen.SIGNUP) {
+                            AppWalkthroughOverlay(
+                                currentStepIndex = appTourStepIndex,
+                                onPrevious = {
+                                    if (appTourStepIndex > 0) appTourStepIndex -= 1
+                                },
+                                onNext = {
+                                    if (appTourStepIndex < LIVE_APP_TOUR_STOPS.lastIndex) {
+                                        appTourStepIndex += 1
+                                    }
+                                },
+                                onFinish = {
+                                    markTourCompleted(user?.uid)
+                                    showAppTour = false
+                                }
+                            )
+                        }
                     }
+                }
+
+                // Step-by-Step Guided Onboarding Pop-Up floating cleanly over the entire app
+                if (showOnboardingPopup && currentScreen != Screen.LOGIN && currentScreen != Screen.SIGNUP) {
+                    val profileName = userProfile?.userName?.takeIf { it.isNotBlank() }
+                        ?: if (user?.email?.contains("henrywall", ignoreCase = true) == true) "Henry Wall"
+                        else user?.email?.substringBefore("@")?.replaceFirstChar { it.uppercase() } ?: "Friend"
+
+                    FirstTimeSetupPopup(
+                        userName = profileName,
+                        targetYearMonth = currentYearMonth,
+                        existingCategoriesWithItems = categoriesWithItems,
+                        payeeRules = payeeRules,
+                        isReturningUser = hasAnyBudgetData || wizardOpenedManually,
+                        onApplySetup = { submission ->
+                            viewModel.applyFirstTimeBudgetSetup(
+                                detectedIncomes = submission.incomeStreams,
+                                recurringBills = submission.recurringBills,
+                                variableExpenses = submission.variableExpenses,
+                                startingBankBalance = submission.startingBankBalance
+                            )
+                            val shouldRunTour = !isTourCompleted(user?.uid) || !wizardOpenedManually
+                            markSetupCompleted(user?.uid)
+                            dismissedCleanSlateInSession = true
+                            launchedWizardFromSignup = false
+                            showOnboardingPopup = false
+                            forceShowBudgetForMonth = currentMonthYear
+                            currentScreen = Screen.BUDGET
+                            if (shouldRunTour) {
+                                appTourStepIndex = 0
+                                showAppTour = true
+                            }
+                        },
+                        onSkipOrClose = {
+                            val shouldOfferTour = !isTourCompleted(user?.uid) && !wizardOpenedManually
+                            markSetupCompleted(user?.uid)
+                            dismissedCleanSlateInSession = true
+                            launchedWizardFromSignup = false
+                            showOnboardingPopup = false
+                            currentScreen = Screen.BUDGET
+                            if (shouldOfferTour) {
+                                appTourStepIndex = 0
+                                showAppTour = true
+                            }
+                        }
+                    )
+                }
                 }
             }
         }
@@ -1026,9 +1323,11 @@ fun AppNavigation(
                 currentDate = currentDate,
                 onDismiss = { showIncomeDetailSheet = false },
                 onEditStream = {
-                    editingStream = selectedStreamForDetail
-                    showIncomeSheet = true
-                    showIncomeDetailSheet = false
+                    guardPastMonthEdit {
+                        editingStream = selectedStreamForDetail
+                        showIncomeSheet = true
+                        showIncomeDetailSheet = false
+                    }
                 },
                 onEditTransaction = { transaction ->
                     editingTransaction = transaction
@@ -1069,11 +1368,15 @@ fun AppNavigation(
                 existingItems = categoriesWithItems.find { it.category.id == activeCategoryId }?.items ?: emptyList(),
                 currentDate = currentDate,
                 onDismiss = { showItemSheet = false },
-                onConfirm = { name, target, dueDay ->
+                onConfirm = { name, target, dueDay, billFreq, billAnchor, billDows, billPayAmt ->
                     val itemToSave = editingItem?.copy(
                         name = name,
                         targetAmount = target,
-                        dueDay = dueDay
+                        dueDay = dueDay,
+                        billFrequency = billFreq,
+                        billAnchorDate = billAnchor,
+                        billDaysOfWeek = billDows,
+                        billPaymentAmount = billPayAmt
                     ) ?: EnvelopeItem(
                         id = UUID.randomUUID().toString(),
                         userId = user?.uid ?: "",
@@ -1082,7 +1385,11 @@ fun AppNavigation(
                         name = name,
                         targetAmount = target,
                         allocatedAmount = 0.0,
-                        dueDay = dueDay
+                        dueDay = dueDay,
+                        billFrequency = billFreq,
+                        billAnchorDate = billAnchor,
+                        billDaysOfWeek = billDows,
+                        billPaymentAmount = billPayAmt
                     )
                     viewModel.saveEnvelopeItem(itemToSave)
                     showItemSheet = false
@@ -1098,52 +1405,84 @@ fun AppNavigation(
             ItemDetailSheet(
                 item = selectedItemForDetail!!,
                 transactions = filteredTransactions.filter { it.itemId == selectedItemForDetail!!.id },
+                allItemTransactions = transactions.filter { tx ->
+                    tx.itemId == selectedItemForDetail!!.id ||
+                        (tx.merchant.isNotBlank() && tx.merchant.trim().equals(selectedItemForDetail!!.name.trim(), ignoreCase = true))
+                },
                 unassignedFunds = unassignedFunds,
                 currentDate = currentDate,
                 onDismiss = { showItemDetailSheet = false },
                 onEditItem = {
-                    editingItem = selectedItemForDetail
-                    activeCategoryId = selectedItemForDetail!!.categoryId
-                    showItemSheet = true
-                    showItemDetailSheet = false
+                    guardPastMonthEdit {
+                        editingItem = selectedItemForDetail
+                        activeCategoryId = selectedItemForDetail!!.categoryId
+                        showItemSheet = true
+                        showItemDetailSheet = false
+                    }
                 },
                 onUpdateTargetAmount = { newAmount ->
-                    selectedItemForDetail?.let { item ->
-                        val updated = item.copy(targetAmount = newAmount)
-                        viewModel.saveEnvelopeItem(updated)
-                        selectedItemForDetail = updated
+                    guardPastMonthEdit {
+                        selectedItemForDetail?.let { item ->
+                            val updated = item.copy(targetAmount = newAmount)
+                            viewModel.saveEnvelopeItem(updated)
+                            selectedItemForDetail = updated
+                        }
                     }
                 },
                 onUpdateDueDay = { newDay ->
-                    selectedItemForDetail?.let { item ->
-                        val updated = item.copy(dueDay = newDay)
-                        viewModel.saveEnvelopeItem(updated)
-                        selectedItemForDetail = updated
+                    guardPastMonthEdit {
+                        selectedItemForDetail?.let { item ->
+                            val updated = item.copy(dueDay = newDay)
+                            viewModel.saveEnvelopeItem(updated)
+                            selectedItemForDetail = updated
+                        }
+                    }
+                },
+                onUpdateBillSchedule = { newDay, newFreq, newAnchor, newDaysOfWeek, newPayAmt, syncedTarget ->
+                    guardPastMonthEdit {
+                        selectedItemForDetail?.let { item ->
+                            val updated = item.copy(
+                                dueDay = newDay,
+                                billFrequency = newFreq,
+                                billAnchorDate = newAnchor,
+                                billDaysOfWeek = newDaysOfWeek,
+                                billPaymentAmount = newPayAmt,
+                                targetAmount = syncedTarget?.takeIf { it > 0.0 } ?: item.targetAmount
+                            )
+                            viewModel.saveEnvelopeItem(updated)
+                            selectedItemForDetail = updated
+                        }
                     }
                 },
                 onUpdateName = { newName ->
-                    selectedItemForDetail?.let { item ->
-                        val updated = item.copy(name = newName)
-                        viewModel.saveEnvelopeItem(updated)
-                        selectedItemForDetail = updated
+                    guardPastMonthEdit {
+                        selectedItemForDetail?.let { item ->
+                            val updated = item.copy(name = newName)
+                            viewModel.saveEnvelopeItem(updated)
+                            selectedItemForDetail = updated
+                        }
                     }
                 },
                 onUpdateNote = { newNote ->
-                    selectedItemForDetail?.let { item ->
-                        val updated = item.copy(note = newNote)
-                        viewModel.saveEnvelopeItem(updated)
-                        selectedItemForDetail = updated
+                    guardPastMonthEdit {
+                        selectedItemForDetail?.let { item ->
+                            val updated = item.copy(note = newNote)
+                            viewModel.saveEnvelopeItem(updated)
+                            selectedItemForDetail = updated
+                        }
                     }
                 },
                 onUpdateFund = { isRollover, startingBal, goal ->
-                    selectedItemForDetail?.let { item ->
-                        val updated = item.copy(
-                            rollover = isRollover,
-                            startingBalance = startingBal,
-                            savingsGoal = goal
-                        )
-                        viewModel.saveEnvelopeItem(updated)
-                        selectedItemForDetail = updated
+                    guardPastMonthEdit {
+                        selectedItemForDetail?.let { item ->
+                            val updated = item.copy(
+                                rollover = isRollover,
+                                startingBalance = startingBal,
+                                savingsGoal = goal
+                            )
+                            viewModel.saveEnvelopeItem(updated)
+                            selectedItemForDetail = updated
+                        }
                     }
                 },
                 onToggleFavorite = { isFav ->
@@ -1154,8 +1493,10 @@ fun AppNavigation(
                     }
                 },
                 onDeleteItem = {
-                    selectedItemForDetail?.let { item ->
-                        viewModel.deleteEnvelopeItem(item)
+                    guardPastMonthEdit {
+                        selectedItemForDetail?.let { item ->
+                            viewModel.deleteEnvelopeItem(item)
+                        }
                     }
                 },
                 onEditTransaction = { transaction ->
@@ -1240,6 +1581,44 @@ fun AppNavigation(
                     editingTransaction?.let { viewModel.deleteTransaction(it) }
                     showTransactionEditSheet = false
                     editingTransaction = null
+                }
+            )
+        }
+
+        // Closed Past Month Guardrail (prevents accidental edits to completed past months)
+        pendingPastMonthAction?.let { action ->
+            val closedMonthFull = currentDate.format(DateTimeFormatter.ofPattern("MMMM yyyy"))
+            val closedMonthShort = currentDate.format(DateTimeFormatter.ofPattern("MMMM"))
+            AlertDialog(
+                onDismissRequest = { pendingPastMonthAction = null },
+                title = { Text("Closed Past Month", fontWeight = FontWeight.Bold) },
+                text = {
+                    Text(
+                        "You're about to edit $closedMonthFull, which has already closed. Changes here only affect $closedMonthShort. Continue?"
+                    )
+                },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            if (!unlockedPastMonths.contains(currentMonthYear)) {
+                                unlockedPastMonths.add(currentMonthYear)
+                            }
+                            val toRun = action
+                            pendingPastMonthAction = null
+                            toRun()
+                        },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MintAccent,
+                            contentColor = MintOnAccent
+                        )
+                    ) {
+                        Text("Edit Anyway", fontWeight = FontWeight.Bold)
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { pendingPastMonthAction = null }) {
+                        Text("Cancel")
+                    }
                 }
             )
         }

@@ -1110,10 +1110,14 @@ fun ReconcileScreen(
             parseResult = result,
             itemById = itemById,
             categoriesWithItems = categoriesWithItems,
+            currentClearedBalance = summary.clearedBalance,
             onLearnPayeeRule = onLearnPayeeRule,
             onDismiss = { csvParseResult = null },
             onConfirmImport = { selectedRows, autoCreate ->
                 onImportCsvRows(selectedRows, autoCreate)
+                result.detectedEndingBalance?.let { csvBal ->
+                    activeTargetBankBalance = csvBal
+                }
                 csvParseResult = null
             }
         )
@@ -1151,6 +1155,7 @@ fun CsvImportPreviewSheet(
     parseResult: CsvParseResult,
     itemById: Map<String, EnvelopeItem>,
     categoriesWithItems: List<CategoryWithItems> = emptyList(),
+    currentClearedBalance: Double? = null,
     onLearnPayeeRule: (rawMerchant: String, cleanName: String, itemId: String?, itemName: String, catName: String) -> Unit = { _, _, _, _, _ -> },
     onDismiss: () -> Unit,
     onConfirmImport: (List<ParsedCsvTransaction>, Boolean) -> Unit
@@ -1222,6 +1227,67 @@ fun CsvImportPreviewSheet(
                     }
                 ) {
                     Text(if (selectedCount == parseResult.rows.size) "Deselect All" else "Select All")
+                }
+            }
+
+            // Live Projected Balance & CSV Ending Balance Verification Strip
+            if (currentClearedBalance != null) {
+                val selectedNetDelta = parseResult.rows
+                    .filter { selectedRowIndices[it.rowIndex] == true }
+                    .sumOf { row -> if (row.type == TransactionType.INCOME) row.amount else -row.amount }
+                val projectedCleared = currentClearedBalance + selectedNetDelta
+                val csvEndingBal = parseResult.detectedEndingBalance
+                val csvDiff = if (csvEndingBal != null) projectedCleared - csvEndingBal else null
+                val matchesCsv = csvDiff != null && abs(csvDiff) <= 0.01
+
+                Spacer(modifier = Modifier.height(8.dp))
+                Surface(
+                    color = NavyCardSurface,
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(
+                        1.dp,
+                        when {
+                            matchesCsv -> MintAccent.copy(alpha = 0.65f)
+                            csvDiff != null -> Color(0xFFF59E0B).copy(alpha = 0.6f)
+                            else -> NavyCardBorder
+                        }
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                        verticalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Projected Cleared Balance",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = NavyTextMuted
+                            )
+                            Text(
+                                text = formatSignedCurrency(projectedCleared),
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Black,
+                                color = Color.White
+                            )
+                        }
+                        if (csvEndingBal != null && csvDiff != null) {
+                            Text(
+                                text = if (matchesCsv) {
+                                    "✓ Matches CSV Ending Balance (${formatSignedCurrency(csvEndingBal)})"
+                                } else {
+                                    "CSV Ending Balance: ${formatSignedCurrency(csvEndingBal)} (diff ${formatSignedCurrency(csvDiff)} — check unchecked rows below)"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = if (matchesCsv) MintAccent else Color(0xFFFBBF24)
+                            )
+                        }
+                    }
                 }
             }
 

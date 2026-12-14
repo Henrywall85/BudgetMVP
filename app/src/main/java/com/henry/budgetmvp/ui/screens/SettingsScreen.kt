@@ -42,6 +42,8 @@ fun SettingsScreen(
     payeeRules: List<PayeeRule> = emptyList(),
     onDeletePayeeRule: (PayeeRule) -> Unit = {},
     onNavigateToReconcile: () -> Unit = {},
+    onOpenGuidedSetup: () -> Unit = {},
+    onStartAppTour: () -> Unit = {},
     onInjectSampleCapture: () -> Unit = {},
     onNavigateBack: () -> Unit = {},
     onNavigateToHousehold: () -> Unit,
@@ -296,6 +298,30 @@ fun SettingsScreen(
                             Spacer(modifier = Modifier.width(5.dp))
                             Text("Test Alert", style = MaterialTheme.typography.labelMedium)
                         }
+                    }
+
+                    OutlinedButton(
+                        onClick = onOpenGuidedSetup,
+                        modifier = Modifier.fillMaxWidth().height(46.dp),
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = MintAccent),
+                        border = BorderStroke(1.dp, MintAccent.copy(alpha = 0.5f))
+                    ) {
+                        Icon(Lucide.WandSparkles, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Run 3-Month Guided Budget Setup", fontWeight = FontWeight.Bold)
+                    }
+
+                    OutlinedButton(
+                        onClick = onStartAppTour,
+                        modifier = Modifier.fillMaxWidth().height(44.dp),
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White),
+                        border = BorderStroke(1.dp, NavyCardBorder)
+                    ) {
+                        Icon(Lucide.Compass, contentDescription = null, tint = MintAccent, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Replay Interactive App Tour", fontWeight = FontWeight.SemiBold)
                     }
 
                     if (payeeRules.isNotEmpty()) {

@@ -83,6 +83,14 @@ fun formatIsoDate(isoDate: String): String {
     }
 }
 
+fun formatSignedCurrency(amount: Double): String {
+    return if (amount < -0.005) {
+        "-$${"%,.2f".format(kotlin.math.abs(amount))}"
+    } else {
+        "$${"%,.2f".format(kotlin.math.abs(amount))}"
+    }
+}
+
 fun calculatePayDaysForMonth(
     type: String,
     anchorDate: String,
@@ -122,7 +130,13 @@ fun calculatePayDaysForMonth(
             }
         }
         else -> {
-            fixedDays.split(",").filter { it.isNotBlank() }.mapNotNull { it.trim().toIntOrNull() }
+            val maxDay = currentYearMonth.lengthOfMonth()
+            fixedDays.split(",")
+                .mapNotNull { it.trim().toIntOrNull() }
+                .filter { it in 1..31 }
+                .map { it.coerceAtMost(maxDay) }
+                .distinct()
+                .sorted()
         }
     }
 }

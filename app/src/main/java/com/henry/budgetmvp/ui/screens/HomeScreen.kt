@@ -42,6 +42,7 @@ import com.henry.budgetmvp.ui.theme.NavyCardSurface
 import com.henry.budgetmvp.ui.theme.NavyHeader
 import com.henry.budgetmvp.ui.theme.NavyTextMuted
 import com.henry.budgetmvp.ui.theme.NavyTrack
+import com.henry.budgetmvp.ui.theme.budgetModalBottomSheetProperties
 import com.henry.budgetmvp.util.BillOccurrence
 import com.henry.budgetmvp.util.BillScheduleUtils
 import com.henry.budgetmvp.util.calculatePayDaysForMonth
@@ -67,11 +68,13 @@ fun HomeScreen(
     totalSpent: Double,
     categoriesWithItems: List<CategoryWithItems>,
     filteredTransactions: List<BudgetTransaction>,
+    allTransactions: List<BudgetTransaction> = filteredTransactions,
+    currentDate: LocalDate = LocalDate.now(),
     incomeStreams: List<IncomeStream> = emptyList(),
     onNavigateToBudget: () -> Unit,
     onNavigateToCalendar: () -> Unit,
     onOpenMenu: () -> Unit,
-    onMarkPaid: (com.henry.budgetmvp.data.EnvelopeItem, Double) -> Unit,
+    onMarkPaid: (com.henry.budgetmvp.data.EnvelopeItem, Double, LocalDate) -> Unit,
     versionName: String = "1.0"
 ) {
     val today = LocalDate.now()
@@ -95,11 +98,11 @@ fun HomeScreen(
     }
     val startOfWeek = today.with(TemporalAdjusters.previousOrSame(DayOfWeek.SUNDAY))
     
-    // Set of dates where at least one real transaction was recorded
-    val transactionDates = remember(filteredTransactions) {
-        filteredTransactions.asSequence()
+    // Set of dates where at least one real transaction was recorded (across all months so streaks never break on the 1st)
+    val transactionDates = remember(allTransactions) {
+        allTransactions.asSequence()
             .filter { !TransactionSource.isBalanceOnly(it) }
-            .map { it.date }
+            .map { it.date.take(10) }
             .toSet()
     }
 
@@ -144,20 +147,23 @@ fun HomeScreen(
     }
     
     // Calculate upcoming bill occurrences due within the next 14 days (Top 5),
-    // properly supporting monthly, bi-weekly, weekly, and multi-weekly bills.
-    val upcomingBillOccurrences = remember(categoriesWithItems, filteredTransactions, today) {
+    // checking both current and next month so cross-month bills (e.g. Jan 1 on Dec 25) are never missed.
+    val upcomingBillOccurrences = remember(categoriesWithItems, allTransactions, today) {
         val currentYM = YearMonth.from(today)
+        val nextYM = currentYM.plusMonths(1)
         val scheduledItems = categoriesWithItems.flatMap { it.items }.filter { BillScheduleUtils.hasSchedule(it) }
-        val occs = scheduledItems.flatMap { BillScheduleUtils.getOccurrencesForMonth(it, currentYM) }
-        val paidMap = BillScheduleUtils.paidAmountForOccurrences(occs, filteredTransactions)
+        val occs = scheduledItems.flatMap {
+            BillScheduleUtils.getOccurrencesForMonth(it, currentYM) +
+                BillScheduleUtils.getOccurrencesForMonth(it, nextYM)
+        }
+        val paidMap = BillScheduleUtils.paidAmountForOccurrences(occs, allTransactions)
 
         occs.mapNotNull { occ ->
             val daysUntil = java.time.temporal.ChronoUnit.DAYS.between(today, occ.date)
             if (daysUntil !in 0L..14L) return@mapNotNull null
             val paid = paidMap[occ.occurrenceKey] ?: 0.0
-            val isPaid = occ.expectedAmount > 0.0 && paid >= occ.expectedAmount * 0.45
-            if (isPaid) return@mapNotNull null
-            val remaining = (occ.expectedAmount - paid).coerceAtLeast(0.0)
+            if (BillScheduleUtils.isOccurrencePaid(occ, paid)) return@mapNotNull null
+            val remaining = BillScheduleUtils.remainingAmountForOccurrence(occ, paid)
             Triple(occ, remaining, daysUntil.toInt())
         }
             .sortedBy { it.first.date }
@@ -168,11 +174,16 @@ fun HomeScreen(
         val primaryStream = incomeStreams.firstOrNull { it.payScheduleType != "IRREGULAR" }
         if (primaryStream == null) null else {
             val ym = YearMonth.from(today)
-            val days = calculatePayDaysForMonth(primaryStream.payScheduleType, primaryStream.anchorDate, primaryStream.payDays, ym)
-            if (days.isNotEmpty()) {
-                val paydayNum = days.firstOrNull { it >= today.dayOfMonth } ?: days.first()
-                val paydayDate = ym.atDay(paydayNum)
-
+            val nextYm = ym.plusMonths(1)
+            val thisMonthDays = calculatePayDaysForMonth(primaryStream.payScheduleType, primaryStream.anchorDate, primaryStream.payDays, ym)
+            val nextMonthDays = calculatePayDaysForMonth(primaryStream.payScheduleType, primaryStream.anchorDate, primaryStream.payDays, nextYm)
+            val upcomingThisMonth = thisMonthDays.firstOrNull { it >= today.dayOfMonth }
+            val paydayDate: LocalDate? = when {
+                upcomingThisMonth != null -> ym.atDay(upcomingThisMonth)
+                nextMonthDays.isNotEmpty() -> nextYm.atDay(nextMonthDays.first())
+                else -> null
+            }
+            if (paydayDate != null) {
                 val interval = when (primaryStream.payScheduleType) {
                     "WEEKLY" -> 7L
                     "BI_WEEKLY" -> 14L
@@ -181,17 +192,20 @@ fun HomeScreen(
                 val periodEnd = paydayDate.plusDays(interval - 1)
                 val startStr = paydayDate.format(DateTimeFormatter.ofPattern("MMM d"))
                 val endStr = periodEnd.format(DateTimeFormatter.ofPattern("MMM d"))
-                val daysUntil = if (paydayDate >= today) java.time.temporal.ChronoUnit.DAYS.between(today, paydayDate) else 0L
+                val daysUntil = java.time.temporal.ChronoUnit.DAYS.between(today, paydayDate).coerceAtLeast(0L)
 
                 Triple(primaryStream.sourceName, "$startStr – $endStr", daysUntil)
             } else if (primaryStream.anchorDate.isNotBlank()) {
                 try {
-                    val anchor = LocalDate.parse(primaryStream.anchorDate)
+                    var anchor = LocalDate.parse(primaryStream.anchorDate)
                     val interval = if (primaryStream.payScheduleType == "WEEKLY") 7L else 14L
+                    while (anchor.isBefore(today)) {
+                        anchor = anchor.plusDays(interval)
+                    }
                     val periodEnd = anchor.plusDays(interval - 1)
                     val startStr = anchor.format(DateTimeFormatter.ofPattern("MMM d"))
                     val endStr = periodEnd.format(DateTimeFormatter.ofPattern("MMM d"))
-                    val daysUntil = if (anchor >= today) java.time.temporal.ChronoUnit.DAYS.between(today, anchor) else 0L
+                    val daysUntil = java.time.temporal.ChronoUnit.DAYS.between(today, anchor).coerceAtLeast(0L)
                     Triple(primaryStream.sourceName, "$startStr – $endStr", daysUntil)
                 } catch (e: Exception) { null }
             } else null
@@ -284,7 +298,8 @@ fun HomeScreen(
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 16.dp, vertical = 16.dp)
-                .padding(bottom = 112.dp),
+                .navigationBarsPadding()
+                .padding(bottom = 104.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
             // 2. HERO MONTHLY SUMMARY CARD (Midnight Navy Radial Glow + Mint Progress)
@@ -313,7 +328,7 @@ fun HomeScreen(
                     ) {
                         Column {
                             Text(
-                                text = today.format(DateTimeFormatter.ofPattern("MMMM yyyy")).uppercase(),
+                                text = currentDate.format(DateTimeFormatter.ofPattern("MMMM yyyy")).uppercase(),
                                 style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
                                 fontWeight = FontWeight.Bold,
                                 color = NavyTextMuted,
@@ -444,7 +459,7 @@ fun HomeScreen(
                             letterSpacing = 0.5.sp
                         )
                         Text(
-                            text = "$${"%,.2f".format(unassignedFunds)}",
+                            text = com.henry.budgetmvp.util.formatSignedCurrency(unassignedFunds),
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Black,
                             color = if (unassignedFunds < -0.005) CoralSoft else Color.White
@@ -768,9 +783,9 @@ fun HomeScreen(
                                     }
                                     Spacer(modifier = Modifier.width(10.dp))
                                     IconButton(
-                                        onClick = { onMarkPaid(item, remaining) },
+                                        onClick = { onMarkPaid(item, remaining, occ.date) },
                                         modifier = Modifier
-                                            .size(34.dp)
+                                            .size(40.dp)
                                             .background(MintAccent.copy(alpha = 0.18f), CircleShape)
                                     ) {
                                         Icon(
@@ -790,6 +805,14 @@ fun HomeScreen(
                     }
                 }
             }
+
+            Text(
+                text = "BudgetQuest v$versionName",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
+                textAlign = TextAlign.Center,
+                modifier = Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 8.dp)
+            )
         }
     }
 
@@ -818,17 +841,22 @@ fun HomeScreen(
             Color(0xFF8B5CF6), Color(0xFFEC4899), Color(0xFF06B6D4), Color(0xFF64748B)
         )
 
+        val insightsSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
         ModalBottomSheet(
             onDismissRequest = { showInsightsSheet = false },
+            sheetState = insightsSheetState,
             containerColor = MaterialTheme.colorScheme.surface,
-            contentWindowInsets = { WindowInsets(0) }
+            contentWindowInsets = { WindowInsets(0) },
+            properties = budgetModalBottomSheetProperties()
         ) {
             CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
                         .padding(horizontal = 24.dp)
-                        .padding(bottom = 48.dp),
+                        .navigationBarsPadding()
+                        .padding(bottom = 32.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
                     Text(
@@ -837,7 +865,7 @@ fun HomeScreen(
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        text = today.format(DateTimeFormatter.ofPattern("MMMM yyyy")),
+                        text = currentDate.format(DateTimeFormatter.ofPattern("MMMM yyyy")),
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -984,15 +1012,6 @@ fun HomeScreen(
                     }
                 }
             }
-
-            Spacer(modifier = Modifier.height(32.dp))
-            Text(
-                text = "BudgetQuest v$versionName",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f),
-                textAlign = TextAlign.Center,
-                modifier = Modifier.fillMaxWidth().padding(bottom = 24.dp)
-            )
         }
     }
 }
@@ -1016,7 +1035,15 @@ private fun RuleMeter(label: String, actual: Float, target: Float, color: Color)
         Box(modifier = Modifier.fillMaxWidth().height(12.dp)) {
             Box(modifier = Modifier.fillMaxWidth(target).fillMaxHeight().background(color.copy(alpha = 0.1f), shape = RoundedCornerShape(6.dp)))
             LinearProgressIndicator(progress = { actual.coerceIn(0f, 1f) }, modifier = Modifier.fillMaxSize(), color = color, trackColor = Color.Transparent, strokeCap = StrokeCap.Round, drawStopIndicator = {}, gapSize = 0.dp)
-            Box(modifier = Modifier.fillMaxWidth(target).fillMaxHeight().padding(end = 1.dp).width(2.dp).background(color.copy(alpha = 0.5f)).align(Alignment.CenterStart))
+            Box(modifier = Modifier.fillMaxWidth(target).fillMaxHeight()) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.CenterEnd)
+                        .width(2.dp)
+                        .fillMaxHeight()
+                        .background(color.copy(alpha = 0.7f))
+                )
+            }
         }
         Text(text = "Target: ${(target * 100).toInt()}%", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f), modifier = Modifier.padding(top = 4.dp))
     }

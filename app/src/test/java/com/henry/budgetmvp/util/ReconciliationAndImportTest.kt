@@ -424,4 +424,159 @@ class ReconciliationAndImportTest {
         assertEquals(1, coffeeRows.count { it.isProbableDuplicate })
         assertEquals(1, coffeeRows.count { !it.isProbableDuplicate })
     }
+
+    @Test
+    fun notificationParser_parsesWholeDollarThousandsAndSingleDecimalAmounts() {
+        val deposit = BankNotificationParser.parse(
+            packageName = "com.td",
+            title = "Direct Deposit",
+            text = "Direct deposit of $1,500 received from Acme Corp."
+        )
+        assertNotNull(deposit)
+        assertEquals(1500.0, deposit!!.amount, 0.001)
+        assertEquals("INCOME", deposit.type)
+
+        val small = BankNotificationParser.parse(
+            packageName = "com.td",
+            title = "Purchase Alert",
+            text = "You spent $14.5 at Tim Hortons."
+        )
+        assertNotNull(small)
+        assertEquals(14.5, small!!.amount, 0.001)
+    }
+
+    @Test
+    fun csvParser_preservesDdMmYyyyConsistentlyAcrossWholeFile() {
+        val csv = """
+            Date,Description,Debit,Credit
+            04/05/2026,TIM HORTONS,6.25,
+            15/05/2026,COSTCO WHOLESALE,120.00,
+        """.trimIndent()
+
+        val result = CsvStatementParser.parseCsv(csv)
+        assertEquals(2, result.rows.size)
+        val tim = result.rows.first { it.merchant.contains("TIM HORTONS") }
+        val costco = result.rows.first { it.merchant.contains("COSTCO") }
+        assertEquals("2026-05-04", tim.date)
+        assertEquals("2026-05-15", costco.date)
+    }
+
+    @Test
+    fun pdfParser_handlesDecJanRolloverCanadianMerchantsAndEndingBalance() {
+        val statementText = """
+            Statement Period: Dec 15, 2025 - Jan 14, 2026
+            Date Description Amount
+            DEC 20 PETRO-CANADA #441 68.50
+            DEC 28 AIR CANADA TICKET 420.00
+            JAN 02 CANADA POST 14.95
+            JAN 05 CANADA REVENUE AGENCY 310.00
+            Closing Balance 1,245.60
+        """.trimIndent()
+
+        val result = PdfStatementParser.parseStatementText(statementText)
+        assertEquals(4, result.rows.size)
+        assertEquals(1245.60, result.detectedEndingBalance ?: -1.0, 0.001)
+
+        val petro = result.rows.first { it.merchant.contains("PETRO", ignoreCase = true) }
+        assertEquals("2025-12-20", petro.date)
+        assertEquals(TransactionType.EXPENSE, petro.type)
+
+        val airCan = result.rows.first { it.merchant.contains("AIR CANADA", ignoreCase = true) }
+        assertEquals("2025-12-28", airCan.date)
+        assertEquals(TransactionType.EXPENSE, airCan.type)
+
+        val post = result.rows.first { it.merchant.contains("CANADA POST", ignoreCase = true) }
+        assertEquals("2026-01-02", post.date)
+        assertEquals(TransactionType.EXPENSE, post.type)
+
+        val cra = result.rows.first { it.merchant.contains("CANADA REVENUE", ignoreCase = true) }
+        assertEquals("2026-01-05", cra.date)
+        assertEquals(TransactionType.INCOME, cra.type)
+    }
+
+    @Test
+    fun notificationParser_ignoresSecondaryEmailReceiptsAndFixesStopwordMerchants() {
+        // Secondary store/processor receipt emails from Gmail should be ignored
+        val storeReceipt = BankNotificationParser.parse(
+            packageName = "com.google.android.gm",
+            title = "WinSport Order Receipt",
+            text = "Elevate Order Receipt Email — Total paid $425.00 for your order."
+        )
+        assertNull(storeReceipt)
+
+        val processorReceipt = BankNotificationParser.parse(
+            packageName = "com.google.android.gm",
+            title = "Receipt - Do Not Reply",
+            text = "INTOUCH ESTORE WINSPORT purchase of $425.00"
+        )
+        assertNull(processorReceipt)
+
+        // Primary bank/card email purchase notice should be KEPT with proper merchant (never "your")
+        val cardNoticeWithMerchant = BankNotificationParser.parse(
+            packageName = "com.google.android.gm",
+            title = "PC® Mastercard® purchase notice",
+            text = "A purchase of $425.00 was made from your card at INTOUCH ESTORE WINSPORT."
+        )
+        assertNotNull(cardNoticeWithMerchant)
+        assertEquals(425.0, cardNoticeWithMerchant!!.amount, 0.001)
+        assertEquals("EXPENSE", cardNoticeWithMerchant.type)
+        assertEquals("INTOUCH ESTORE WINSPORT", cardNoticeWithMerchant.merchant)
+
+        // Even without an "at <Merchant>" clause, never extract "your" as merchant
+        val cardNoticeNoMerchant = BankNotificationParser.parse(
+            packageName = "com.google.android.gm",
+            title = "PC® Mastercard® purchase notice",
+            text = "A purchase of $425.00 was authorized from your card ending 1234."
+        )
+        assertNotNull(cardNoticeNoMerchant)
+        assertFalse(cardNoticeNoMerchant!!.merchant.equals("your", ignoreCase = true))
+        assertEquals("PC Mastercard", cardNoticeNoMerchant.merchant)
+
+        // Merchant quality scoring prefers real merchant over bank name or stopword
+        assertTrue(
+            BankNotificationParser.merchantQualityScore("INTOUCH ESTORE WINSPORT") >
+                BankNotificationParser.merchantQualityScore("PC Mastercard")
+        )
+        assertTrue(
+            BankNotificationParser.merchantQualityScore("PC Mastercard") >
+                BankNotificationParser.merchantQualityScore("your")
+        )
+        assertEquals(0, BankNotificationParser.merchantQualityScore("view this email"))
+
+        // Order confirmation containing "we sent you this email" + "no refunds" must NEVER become INCOME
+        val orderConfWithBoilerplate = BankNotificationParser.parse(
+            packageName = "com.google.android.gm",
+            title = "WinSport Order Confirmation",
+            text = "Click here to view this email in your browser. We sent you this confirmation for $425.00. No refunds."
+        )
+        assertNull(orderConfWithBoilerplate)
+
+        // Purchase alert mentioning "non-refundable" must stay EXPENSE (not INCOME)
+        val nonRefundablePurchase = BankNotificationParser.parse(
+            packageName = "com.td",
+            title = "TD Purchase Alert",
+            text = "Purchase of $425.00 at WinSport (non-refundable). We sent you this alert."
+        )
+        assertNotNull(nonRefundablePurchase)
+        assertEquals("EXPENSE", nonRefundablePurchase!!.type)
+        assertEquals("WinSport", nonRefundablePurchase.merchant)
+
+        // Genuine income deposits MUST still classify as INCOME
+        val eTransferIn = BankNotificationParser.parse(
+            packageName = "com.google.android.gm",
+            title = "Interac e-Transfer",
+            text = "Alex Smith sent you $150.00 via Interac e-Transfer."
+        )
+        assertNotNull(eTransferIn)
+        assertEquals("INCOME", eTransferIn!!.type)
+        assertEquals(150.0, eTransferIn.amount, 0.001)
+
+        val refundIssued = BankNotificationParser.parse(
+            packageName = "com.td",
+            title = "TD Credit Alert",
+            text = "A refund of $45.00 from Amazon has been refunded to your card."
+        )
+        assertNotNull(refundIssued)
+        assertEquals("INCOME", refundIssued!!.type)
+    }
 }

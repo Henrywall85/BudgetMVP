@@ -316,6 +316,7 @@ fun AppNavigation(
 
     var showTransactionEditSheet by remember { mutableStateOf(false) }
     var editingTransaction by remember { mutableStateOf<BudgetTransaction?>(null) }
+    var editingTransactionIsExisting by remember { mutableStateOf(false) }
     var pendingApprovalCaptureId by remember { mutableStateOf<String?>(null) }
     var reconciledEditWarningTarget by remember { mutableStateOf<BudgetTransaction?>(null) }
     var pendingPastMonthAction by remember { mutableStateOf<(() -> Unit)?>(null) }
@@ -334,6 +335,7 @@ fun AppNavigation(
             reconciledEditWarningTarget = tx
         } else {
             editingTransaction = tx
+            editingTransactionIsExisting = true
             showTransactionEditSheet = true
         }
     }
@@ -689,6 +691,7 @@ fun AppNavigation(
                                         FloatingActionButton(
                                             onClick = {
                                                 editingTransaction = null
+                                                editingTransactionIsExisting = false
                                                 showTransactionEditSheet = true
                                             },
                                             shape = CircleShape,
@@ -849,25 +852,19 @@ fun AppNavigation(
 
                                 val firstName = profileName.split(" ").firstOrNull()?.replaceFirstChar { it.uppercase() } ?: "Henry"
 
-                                val onMarkPaid: (EnvelopeItem, Double) -> Unit = { item, remainingAmount ->
-                                    val dueDayNum = item.dueDay ?: currentDate.dayOfMonth
-                                    val txDate = try {
-                                        currentDate.withDayOfMonth(dueDayNum.coerceIn(1, currentDate.lengthOfMonth())).toString()
-                                    } catch (e: Exception) {
-                                        LocalDate.now().toString()
-                                    }
-
+                                val onMarkPaid: (EnvelopeItem, Double, LocalDate) -> Unit = { item, remainingAmount, occurrenceDate ->
                                     editingTransaction = BudgetTransaction(
                                         id = UUID.randomUUID().toString(),
                                         userId = user?.uid ?: "",
                                         householdId = userProfile?.householdId ?: "",
                                         type = TransactionType.EXPENSE,
                                         amount = if (remainingAmount > 0) remainingAmount else item.targetAmount,
-                                        date = txDate,
+                                        date = occurrenceDate.toString(),
                                         merchant = item.name,
                                         note = "Bill Payment",
                                         itemId = item.id
                                     )
+                                    editingTransactionIsExisting = false
                                     showTransactionEditSheet = true
                                 }
 
@@ -878,6 +875,8 @@ fun AppNavigation(
                                     totalSpent = totalSpentExpenses,
                                     categoriesWithItems = categoriesWithItems,
                                     filteredTransactions = filteredTransactions,
+                                    allTransactions = transactions,
+                                    currentDate = currentDate,
                                     incomeStreams = streams,
                                     versionName = versionName,
                                     onNavigateToBudget = { currentScreen = Screen.BUDGET },
@@ -907,6 +906,7 @@ fun AppNavigation(
                                     streams = streams,
                                     categoriesWithItems = categoriesWithItems,
                                     filteredTransactions = filteredTransactions,
+                                    allTransactions = transactions,
                                     hasAnyBudgetData = hasAnyBudgetData,
                                     forceShowBudget = forceShowBudgetForMonth == currentMonthYear,
                                     isSyncing = isSyncing,
@@ -989,12 +989,10 @@ fun AppNavigation(
                                     },
                                     onAddTransaction = {
                                         editingTransaction = null
+                                        editingTransactionIsExisting = false
                                         showTransactionEditSheet = true
                                     },
-                                    onEditTransaction = { transaction ->
-                                        editingTransaction = transaction
-                                        showTransactionEditSheet = true
-                                    },
+                                    onEditTransaction = requestEditTransaction,
                                     onNavigateToUncategorizedTransactions = {
                                         currentScreen = Screen.TRANSACTIONS
                                     },
@@ -1038,25 +1036,19 @@ fun AppNavigation(
                                     ?: if (user?.email?.contains("henrywall", ignoreCase = true) == true) "Henry Wall"
                                     else user?.email?.substringBefore("@")?.replaceFirstChar { it.uppercase() } ?: "Friend"
 
-                                val onMarkPaid: (EnvelopeItem, Double) -> Unit = { item, remainingAmount ->
-                                    val dueDayNum = item.dueDay ?: currentDate.dayOfMonth
-                                    val txDate = try {
-                                        currentDate.withDayOfMonth(dueDayNum.coerceIn(1, currentDate.lengthOfMonth())).toString()
-                                    } catch (e: Exception) {
-                                        LocalDate.now().toString()
-                                    }
-
+                                val onMarkPaid: (EnvelopeItem, Double, LocalDate) -> Unit = { item, remainingAmount, occurrenceDate ->
                                     editingTransaction = BudgetTransaction(
                                         id = UUID.randomUUID().toString(),
                                         userId = user?.uid ?: "",
                                         householdId = userProfile?.householdId ?: "",
                                         type = TransactionType.EXPENSE,
                                         amount = if (remainingAmount > 0) remainingAmount else item.targetAmount,
-                                        date = txDate,
+                                        date = occurrenceDate.toString(),
                                         merchant = item.name,
                                         note = "Bill Payment",
                                         itemId = item.id
                                     )
+                                    editingTransactionIsExisting = false
                                     showTransactionEditSheet = true
                                 }
 
@@ -1113,6 +1105,7 @@ fun AppNavigation(
                                         note = "Captured from ${capture.appLabel}",
                                         source = TransactionSource.NOTIFICATION
                                     )
+                                    editingTransactionIsExisting = false
                                     showTransactionEditSheet = true
                                 }
                                 TransactionsScreen(
@@ -1130,13 +1123,16 @@ fun AppNavigation(
                                         viewModel.learnPayeeRule(raw, clean, itemId, itemName, catName)
                                     },
                                     onOpenReconcile = { currentScreen = Screen.RECONCILE },
-                                    onImportCsvRows = { rows, autoCreate -> viewModel.importCsvTransactions(rows, autoCreate) },
+                                    onImportCsvRows = { rows, autoCreate, deferCategorization ->
+                                        viewModel.importCsvTransactions(rows, autoCreate, deferCategorization)
+                                    },
                                     onApproveCaptureQuick = { capture -> viewModel.approveCapturedNotification(capture) },
                                     onReviewCaptureInEditor = openCaptureInEditor,
                                     onDismissCapture = { id -> viewModel.dismissCapturedNotification(id) },
                                     onInjectSampleCapture = { viewModel.injectSampleCapturedNotification() },
                                     onAddTransaction = {
                                         editingTransaction = null
+                                        editingTransactionIsExisting = false
                                         showTransactionEditSheet = true
                                     },
                                     onEditTransaction = requestEditTransaction,
@@ -1157,6 +1153,7 @@ fun AppNavigation(
                                         note = "Captured from ${capture.appLabel}",
                                         source = TransactionSource.NOTIFICATION
                                     )
+                                    editingTransactionIsExisting = false
                                     showTransactionEditSheet = true
                                 }
                                 ReconcileScreen(
@@ -1177,7 +1174,9 @@ fun AppNavigation(
                                     onReconcile = { actualBal, createAdj ->
                                         viewModel.reconcileAccount(actualBal, createAdj)
                                     },
-                                    onImportCsvRows = { rows, autoCreate -> viewModel.importCsvTransactions(rows, autoCreate) },
+                                    onImportCsvRows = { rows, autoCreate, deferCategorization ->
+                                        viewModel.importCsvTransactions(rows, autoCreate, deferCategorization)
+                                    },
                                     onApproveCaptureQuick = { capture -> viewModel.approveCapturedNotification(capture) },
                                     onReviewCaptureInEditor = openCaptureInEditor,
                                     onDismissCapture = { id -> viewModel.dismissCapturedNotification(id) },
@@ -1213,25 +1212,26 @@ fun AppNavigation(
                                 }
                             }
                         }
-
-                        if (showAppTour && !showOnboardingPopup && currentScreen != Screen.LOGIN && currentScreen != Screen.SIGNUP) {
-                            AppWalkthroughOverlay(
-                                currentStepIndex = appTourStepIndex,
-                                onPrevious = {
-                                    if (appTourStepIndex > 0) appTourStepIndex -= 1
-                                },
-                                onNext = {
-                                    if (appTourStepIndex < LIVE_APP_TOUR_STOPS.lastIndex) {
-                                        appTourStepIndex += 1
-                                    }
-                                },
-                                onFinish = {
-                                    markTourCompleted(user?.uid)
-                                    showAppTour = false
-                                }
-                            )
-                        }
                     }
+                }
+
+                // Live interactive app walkthrough floating cleanly above Scaffold and bottom bar
+                if (showAppTour && !showOnboardingPopup && currentScreen != Screen.LOGIN && currentScreen != Screen.SIGNUP) {
+                    AppWalkthroughOverlay(
+                        currentStepIndex = appTourStepIndex,
+                        onPrevious = {
+                            if (appTourStepIndex > 0) appTourStepIndex -= 1
+                        },
+                        onNext = {
+                            if (appTourStepIndex < LIVE_APP_TOUR_STOPS.lastIndex) {
+                                appTourStepIndex += 1
+                            }
+                        },
+                        onFinish = {
+                            markTourCompleted(user?.uid)
+                            showAppTour = false
+                        }
+                    )
                 }
 
                 // Step-by-Step Guided Onboarding Pop-Up floating cleanly over the entire app
@@ -1282,8 +1282,9 @@ fun AppNavigation(
                 }
             }
         }
-        
-        // --- ALL DIALOGS AND SHEETS ---
+    }
+
+    // --- ALL DIALOGS AND SHEETS (outside RTL drawer wrapper so dialogs render LTR) ---
         
         if (showIncomeSheet) {
             IncomeEntrySheet(
@@ -1330,9 +1331,26 @@ fun AppNavigation(
                     }
                 },
                 onEditTransaction = { transaction ->
-                    editingTransaction = transaction
-                    showTransactionEditSheet = true
                     showIncomeDetailSheet = false
+                    requestEditTransaction(transaction)
+                },
+                onAddTransaction = {
+                    val prefillStream = selectedStreamForDetail
+                    showIncomeDetailSheet = false
+                    editingTransaction = prefillStream?.let {
+                        BudgetTransaction(
+                            id = UUID.randomUUID().toString(),
+                            userId = user?.uid ?: "",
+                            householdId = userProfile?.householdId ?: "",
+                            type = TransactionType.INCOME,
+                            amount = if (it.monthlyAmount > 0.0) it.monthlyAmount else 0.0,
+                            date = LocalDate.now().toString(),
+                            merchant = it.sourceName,
+                            incomeStreamId = it.id
+                        )
+                    }
+                    editingTransactionIsExisting = false
+                    showTransactionEditSheet = true
                 }
             )
         }
@@ -1500,12 +1518,25 @@ fun AppNavigation(
                     }
                 },
                 onEditTransaction = { transaction ->
-                    editingTransaction = transaction
-                    showTransactionEditSheet = true
                     showItemDetailSheet = false
+                    requestEditTransaction(transaction)
                 },
                 onAddTransaction = {
-                    editingTransaction = null
+                    val prefillItem = selectedItemForDetail
+                    showItemDetailSheet = false
+                    editingTransaction = prefillItem?.let {
+                        BudgetTransaction(
+                            id = UUID.randomUUID().toString(),
+                            userId = user?.uid ?: "",
+                            householdId = userProfile?.householdId ?: "",
+                            type = TransactionType.EXPENSE,
+                            amount = 0.0,
+                            date = LocalDate.now().toString(),
+                            merchant = it.name,
+                            itemId = it.id
+                        )
+                    }
+                    editingTransactionIsExisting = false
                     showTransactionEditSheet = true
                 }
             )
@@ -1514,6 +1545,7 @@ fun AppNavigation(
         if (showTransactionEditSheet) {
             TransactionEntrySheet(
                 targetTransaction = editingTransaction,
+                isExistingTransaction = editingTransactionIsExisting,
                 categoriesWithItems = categoriesWithItems,
                 incomeStreams = streams,
                 allTransactions = transactions,
@@ -1578,9 +1610,13 @@ fun AppNavigation(
                     editingTransaction = null
                 },
                 onDelete = {
-                    editingTransaction?.let { viewModel.deleteTransaction(it) }
+                    if (editingTransactionIsExisting) {
+                        editingTransaction?.let { viewModel.deleteTransaction(it) }
+                    }
+                    pendingApprovalCaptureId = null
                     showTransactionEditSheet = false
                     editingTransaction = null
+                    editingTransactionIsExisting = false
                 }
             )
         }
@@ -1637,6 +1673,7 @@ fun AppNavigation(
                     Button(
                         onClick = {
                             editingTransaction = lockedTx
+                            editingTransactionIsExisting = true
                             showTransactionEditSheet = true
                             reconciledEditWarningTarget = null
                         },
@@ -1675,5 +1712,4 @@ fun AppNavigation(
                 }
             )
         }
-    }
 }

@@ -169,7 +169,28 @@ class FirstTimeBudgetAnalyzerTest {
         assertEquals("IRREGULAR", irregularTwo.payScheduleType)
         assertEquals(3000.0, irregularTwo.estimatedMonthlyTotal, 0.01)
 
-        // 3+ days selected -> IRREGULAR
+        // 3 days spaced 14 days apart -> BI_WEEKLY (3-paycheck month)
+        val biWeeklyThree = FirstTimeBudgetAnalyzer.buildIncomeFromSelectedDays(
+            sourceName = "Modine",
+            perPaymentAmount = 2000.0,
+            selectedDays = setOf(1, 15, 29),
+            targetYearMonth = dec2026
+        )
+        assertEquals("BI_WEEKLY", biWeeklyThree.payScheduleType)
+        assertEquals(6000.0, biWeeklyThree.estimatedMonthlyTotal, 0.01)
+
+        // Standard semi-monthly 15th & 30th -> TWICE_MONTHLY
+        val twiceMonthly = FirstTimeBudgetAnalyzer.buildIncomeFromSelectedDays(
+            sourceName = "Salary",
+            perPaymentAmount = 2500.0,
+            selectedDays = setOf(15, 30),
+            targetYearMonth = dec2026
+        )
+        assertEquals("TWICE_MONTHLY", twiceMonthly.payScheduleType)
+        assertEquals("15,30", twiceMonthly.payDays)
+        assertEquals(5000.0, twiceMonthly.estimatedMonthlyTotal, 0.01)
+
+        // 3+ non-bi-weekly days selected -> IRREGULAR
         val irregularThree = FirstTimeBudgetAnalyzer.buildIncomeFromSelectedDays(
             sourceName = "Contract",
             perPaymentAmount = 900.0,
@@ -178,5 +199,19 @@ class FirstTimeBudgetAnalyzerTest {
         )
         assertEquals("IRREGULAR", irregularThree.payScheduleType)
         assertEquals(2700.0, irregularThree.estimatedMonthlyTotal, 0.01)
+
+        // Blank / $0 amount (contractor with varying days & amounts) -> IRREGULAR with $0 planned & no fixed paydays
+        val contractorBlank = FirstTimeBudgetAnalyzer.buildIncomeFromSelectedDays(
+            sourceName = "Contract",
+            perPaymentAmount = 0.0,
+            selectedDays = emptySet(),
+            targetYearMonth = dec2026
+        )
+        assertEquals("IRREGULAR", contractorBlank.payScheduleType)
+        assertEquals("", contractorBlank.payDays)
+        assertEquals("", contractorBlank.anchorDate)
+        assertEquals(0.0, contractorBlank.perPaycheckAmount, 0.01)
+        assertEquals(0.0, contractorBlank.estimatedMonthlyTotal, 0.01)
+        assertEquals("Contract", contractorBlank.sourceName)
     }
 }

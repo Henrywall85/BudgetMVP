@@ -122,7 +122,12 @@ object PdfStatementParser {
         "interest paid",
         "credit interest",
         "reimbursement",
-        "canada",
+        "canada revenue",
+        "gov of canada",
+        "government of canada",
+        "canada child",
+        "service canada",
+        "canada carbon",
         "gst/hst",
         "tax refund",
         "payment - thank you",
@@ -214,25 +219,32 @@ object PdfStatementParser {
         val pfd = context.contentResolver.openFileDescriptor(uri, "r") ?: return "" to 0
         val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
 
-        pfd.use { descriptor ->
-            PdfRenderer(descriptor).use { renderer ->
-                val maxPages = renderer.pageCount.coerceAtMost(12)
-                pagesRendered = renderer.pageCount
-                for (i in 0 until maxPages) {
-                    renderer.openPage(i).use { page ->
-                        val width = (page.width * 2).coerceIn(800, 2200)
-                        val height = (page.height * 2).coerceIn(1000, 3200)
-                        val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-                        val canvas = Canvas(bitmap)
-                        canvas.drawColor(Color.WHITE)
-                        page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+        try {
+            pfd.use { descriptor ->
+                PdfRenderer(descriptor).use { renderer ->
+                    val maxPages = renderer.pageCount.coerceAtMost(12)
+                    pagesRendered = renderer.pageCount
+                    for (i in 0 until maxPages) {
+                        renderer.openPage(i).use { page ->
+                            val width = (page.width * 2).coerceIn(800, 2200)
+                            val height = (page.height * 2).coerceIn(1000, 3200)
+                            val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+                            try {
+                                val canvas = Canvas(bitmap)
+                                canvas.drawColor(Color.WHITE)
+                                page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
 
-                        val pageText = recognizeBitmapLines(recognizer, bitmap)
-                        bitmap.recycle()
-                        sb.append(pageText).append('\n')
+                                val pageText = recognizeBitmapLines(recognizer, bitmap)
+                                sb.append(pageText).append('\n')
+                            } finally {
+                                bitmap.recycle()
+                            }
+                        }
                     }
                 }
             }
+        } finally {
+            recognizer.close()
         }
         return sb.toString() to pagesRendered
     }
@@ -301,8 +313,10 @@ object PdfStatementParser {
             return CsvParseResult(emptyList(), 0, "PDF Statement")
         }
 
-        val statementYear = detectStatementYear(lines, defaultYear)
+        val (statementYear, spanEndYear) = detectStatementYears(lines, defaultYear)
+        var activeYear = statementYear
         var previousRunningBalance: Double? = null
+        var detectedClosingBalance: Double? = null
         var lastSeenDate: String? = null
         var inTransactionSection = false
 
@@ -326,18 +340,23 @@ object PdfStatementParser {
 
             if (SKIP_LINE_CUES.any { lower.contains(it) }) {
                 if (lower.contains("closing balance") || lower.contains("ending balance")) {
+                    val amounts = extractMoneyTokens(line)
+                    if (amounts.isNotEmpty()) {
+                        detectedClosingBalance = amounts.last().signedValue
+                    }
                     inTransactionSection = false
                 }
                 continue
             }
 
-            val dateExtract = extractLeadingDate(line, statementYear, lastSeenDate)
+            val dateExtract = extractLeadingDate(line, activeYear, spanEndYear, lastSeenDate)
             val moneyTokens = extractMoneyTokens(line)
 
             if (moneyTokens.isEmpty()) {
                 // Keep track of standalone date headers (e.g. RBC groups transactions under a date line)
                 if (dateExtract != null && dateExtract.remainingText.isBlank()) {
                     lastSeenDate = dateExtract.isoDate
+                    activeYear = dateExtract.isoDate.substring(0, 4).toIntOrNull() ?: activeYear
                     inTransactionSection = true
                 }
                 continue
@@ -349,6 +368,7 @@ object PdfStatementParser {
             if (dateExtract != null) {
                 rowDate = dateExtract.isoDate
                 lastSeenDate = rowDate
+                activeYear = rowDate.substring(0, 4).toIntOrNull() ?: activeYear
                 inTransactionSection = true
                 bodyBeforeAmounts = stripMoneyTokensFromEnd(dateExtract.remainingText, moneyTokens)
             } else if (inTransactionSection && lastSeenDate != null && line.length >= 8) {
@@ -436,7 +456,8 @@ object PdfStatementParser {
         return CsvParseResult(
             rows = annotated,
             skippedRows = skipped,
-            detectedFormat = "PDF Bank Statement"
+            detectedFormat = "PDF Bank Statement",
+            detectedEndingBalance = detectedClosingBalance ?: previousRunningBalance
         )
     }
 
@@ -449,24 +470,32 @@ object PdfStatementParser {
         val startIndex: Int
     )
 
-    private fun detectStatementYear(lines: List<String>, fallbackYear: Int): Int {
-        // Inspect top ~25 header lines first for statement date / period year
+    private fun detectStatementYears(lines: List<String>, fallbackYear: Int): Pair<Int, Int?> {
+        // Inspect top ~25 header lines first for statement date / period year (including Dec->Jan spans)
         val header = lines.take(25)
         for (line in header) {
             val lower = line.lowercase(Locale.US)
             if (lower.contains("statement") || lower.contains("period") || lower.contains("date") || MONTH_MAP.keys.any { lower.contains(it) }) {
-                val matches = YEAR_REGEX.findAll(line).map { it.groupValues[1].toInt() }.toList()
-                if (matches.isNotEmpty()) return matches.last()
+                val matches = YEAR_REGEX.findAll(line).map { it.groupValues[1].toInt() }.distinct().sorted().toList()
+                if (matches.size >= 2 && matches.last() - matches.first() == 1) {
+                    return matches.first() to matches.last()
+                }
+                if (matches.isNotEmpty()) return matches.last() to null
             }
         }
         for (line in header) {
             val match = YEAR_REGEX.find(line)
-            if (match != null) return match.groupValues[1].toInt()
+            if (match != null) return match.groupValues[1].toInt() to null
         }
-        return fallbackYear
+        return fallbackYear to null
     }
 
-    private fun extractLeadingDate(line: String, defaultYear: Int, previousIsoDate: String?): DateExtract? {
+    private fun extractLeadingDate(
+        line: String,
+        defaultYear: Int,
+        spanEndYear: Int?,
+        previousIsoDate: String?
+    ): DateExtract? {
         // 1. YYYY-MM-DD or YYYY/MM/DD
         LEADING_ISO_DATE.find(line)?.let { m ->
             val y = m.groupValues[1].toIntOrNull() ?: return null
@@ -482,7 +511,7 @@ object PdfStatementParser {
             val mo = MONTH_MAP[monKey] ?: return null
             val d = m.groupValues[2].toIntOrNull() ?: return null
             val explicitYear = m.groupValues[3].toIntOrNull()
-            val y = resolveYear(explicitYear, mo, defaultYear, previousIsoDate)
+            val y = resolveYear(explicitYear, mo, defaultYear, spanEndYear, previousIsoDate)
             val iso = safeIsoDate(y, mo, d) ?: return null
             return DateExtract(iso, line.substring(m.range.last + 1).trim())
         }
@@ -493,7 +522,7 @@ object PdfStatementParser {
             val monKey = m.groupValues[2].lowercase(Locale.US)
             val mo = MONTH_MAP[monKey] ?: return null
             val explicitYear = m.groupValues[3].toIntOrNull()
-            val y = resolveYear(explicitYear, mo, defaultYear, previousIsoDate)
+            val y = resolveYear(explicitYear, mo, defaultYear, spanEndYear, previousIsoDate)
             val iso = safeIsoDate(y, mo, d) ?: return null
             return DateExtract(iso, line.substring(m.range.last + 1).trim())
         }
@@ -509,7 +538,7 @@ object PdfStatementParser {
                 else -> rawYear
             }
             val (mo, d) = if (first > 12 && second in 1..12) second to first else first to second
-            val y = resolveYear(explicitYear, mo, defaultYear, previousIsoDate)
+            val y = resolveYear(explicitYear, mo, defaultYear, spanEndYear, previousIsoDate)
             val iso = safeIsoDate(y, mo, d) ?: return null
             return DateExtract(iso, line.substring(m.range.last + 1).trim())
         }
@@ -517,17 +546,29 @@ object PdfStatementParser {
         return null
     }
 
-    private fun resolveYear(explicitYear: Int?, month: Int, statementYear: Int, previousIsoDate: String?): Int {
+    private fun resolveYear(
+        explicitYear: Int?,
+        month: Int,
+        activeYear: Int,
+        spanEndYear: Int?,
+        previousIsoDate: String?
+    ): Int {
         if (explicitYear != null) return explicitYear
+        if (spanEndYear != null) {
+            val spanStartYear = spanEndYear - 1
+            if (month >= 11) return spanStartYear
+            if (month <= 2) return spanEndYear
+        }
         if (previousIsoDate != null) {
             try {
                 val prev = LocalDate.parse(previousIsoDate)
                 // Handle December -> January rollover in a statement
                 if (prev.monthValue == 12 && month == 1) return prev.year + 1
                 if (prev.monthValue == 1 && month == 12) return prev.year - 1
+                return prev.year
             } catch (_: Exception) {}
         }
-        return statementYear
+        return activeYear
     }
 
     private fun safeIsoDate(year: Int, month: Int, day: Int): String? {

@@ -33,6 +33,12 @@ interface BudgetDao {
     @Query("SELECT * FROM envelope_item_table WHERE householdId = :householdId AND monthYear = :monthYear")
     suspend fun getEnvelopeItemsSync(householdId: String, monthYear: String): List<EnvelopeItem>
 
+    @Query("SELECT * FROM envelope_item_table WHERE categoryId = :categoryId")
+    suspend fun getEnvelopeItemsByCategorySync(categoryId: String): List<EnvelopeItem>
+
+    @Query("SELECT * FROM transaction_table WHERE itemId IN (:itemIds)")
+    suspend fun getTransactionsByItemIdsSync(itemIds: List<String>): List<BudgetTransaction>
+
     @Upsert
     suspend fun upsertCategory(category: BudgetCategory)
 
@@ -67,6 +73,26 @@ interface BudgetDao {
     @Query("SELECT * FROM captured_notification_table WHERE status = 'PENDING' ORDER BY capturedAtMillis DESC")
     fun getPendingCapturedNotifications(): Flow<List<CapturedNotification>>
 
+    @Query("SELECT * FROM captured_notification_table WHERE status = 'PENDING' ORDER BY capturedAtMillis ASC")
+    suspend fun getPendingCapturedNotificationsSync(): List<CapturedNotification>
+
+    @Query(
+        """
+        SELECT * FROM captured_notification_table
+        WHERE parsedType = :parsedType
+          AND ABS(parsedAmount - :amount) <= 0.01
+          AND ABS(capturedAtMillis - :timestampMillis) <= :windowMillis
+        ORDER BY capturedAtMillis DESC
+        LIMIT 1
+        """
+    )
+    suspend fun findRecentMatchingCapture(
+        parsedType: String,
+        amount: Double,
+        timestampMillis: Long,
+        windowMillis: Long
+    ): CapturedNotification?
+
     @Query("SELECT EXISTS(SELECT 1 FROM captured_notification_table WHERE dedupeKey = :dedupeKey LIMIT 1)")
     suspend fun hasCapturedDedupeKey(dedupeKey: String): Boolean
 
@@ -96,6 +122,9 @@ interface BudgetDao {
     @Query("SELECT * FROM pending_sync_table ORDER BY createdAtMillis ASC")
     suspend fun getAllPendingSyncOps(): List<PendingSyncOp>
 
+    @Query("SELECT * FROM pending_sync_table WHERE householdId = :householdId OR householdId = '' ORDER BY createdAtMillis ASC")
+    suspend fun getPendingSyncOpsForHousehold(householdId: String): List<PendingSyncOp>
+
     @Query("SELECT COUNT(*) FROM pending_sync_table")
     fun observePendingSyncCount(): Flow<Int>
 
@@ -111,8 +140,19 @@ interface BudgetDao {
     @Query("DELETE FROM pending_sync_table WHERE opKey IN (:opKeys)")
     suspend fun deletePendingSyncOps(opKeys: List<String>)
 
+    @Transaction
+    suspend fun deletePendingSyncOpsSafely(opKeys: List<String>) {
+        if (opKeys.isEmpty()) return
+        opKeys.chunked(500).forEach { chunk ->
+            deletePendingSyncOps(chunk)
+        }
+    }
+
     @Query("DELETE FROM pending_sync_table WHERE householdId = :householdId")
     suspend fun clearPendingSyncOpsForHousehold(householdId: String)
+
+    @Query("DELETE FROM pending_sync_table WHERE householdId = :householdId AND entityType IN ('INCOME', 'CATEGORY', 'ITEM', 'TRANSACTION')")
+    suspend fun clearPendingBudgetSyncOpsForHousehold(householdId: String)
 
     @Query("SELECT * FROM multi_income_table")
     suspend fun getAllLocalIncomeStreamsRaw(): List<IncomeStream>

@@ -1,6 +1,7 @@
 package com.henry.budgetmvp.ui.screens
 
 import android.net.Uri
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
@@ -59,7 +60,7 @@ fun TransactionsScreen(
     onApproveAllTransactions: () -> Unit = {},
     onLearnPayeeRule: (rawMerchant: String, cleanName: String, itemId: String?, itemName: String, catName: String) -> Unit = { _, _, _, _, _ -> },
     onOpenReconcile: () -> Unit = {},
-    onImportCsvRows: (List<ParsedCsvTransaction>, Boolean) -> Unit = { _, _ -> },
+    onImportCsvRows: (List<ParsedCsvTransaction>, Boolean, Boolean) -> Unit = { _, _, _ -> },
     onApproveCaptureQuick: (CapturedNotification) -> Unit = {},
     onReviewCaptureInEditor: (CapturedNotification) -> Unit = {},
     onDismissCapture: (String) -> Unit = {},
@@ -182,85 +183,89 @@ fun TransactionsScreen(
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
     ) {
-        LazyColumn(
+        Column(
             modifier = Modifier
                 .fillMaxSize()
-                .then(if (showSearchField) Modifier.blur(6.dp) else Modifier),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
-            contentPadding = PaddingValues(bottom = 112.dp)
+                .then(if (showSearchField) Modifier.blur(6.dp) else Modifier)
         ) {
-            // 1. MIDNIGHT NAVY TOP HEADER BANNER (Matches Budget, Home & Calendar)
-            item {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(NavyHeader)
-                        .statusBarsPadding()
-                        .padding(start = 20.dp, end = 12.dp, top = 8.dp, bottom = 14.dp)
+            // 1. PINNED MIDNIGHT NAVY TOP HEADER BANNER (keeps status bar icons legible & Search/Filter always reachable)
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(NavyHeader)
+                    .statusBarsPadding()
+                    .padding(start = 20.dp, end = 12.dp, top = 8.dp, bottom = 14.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = "TRANSACTIONS",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Black,
-                            color = Color.White,
-                            letterSpacing = 0.8.sp
-                        )
+                    Text(
+                        text = "TRANSACTIONS",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Black,
+                        color = Color.White,
+                        letterSpacing = 0.8.sp
+                    )
 
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            // Search Icon Button
-                            IconButton(onClick = { showSearchField = !showSearchField }) {
-                                Box {
-                                    Icon(
-                                        imageVector = Lucide.Search,
-                                        contentDescription = "Search",
-                                        tint = Color.White,
-                                        modifier = Modifier.size(20.dp)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        // Search Icon Button
+                        IconButton(onClick = { showSearchField = !showSearchField }) {
+                            Box {
+                                Icon(
+                                    imageVector = Lucide.Search,
+                                    contentDescription = "Search",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                if (searchQuery.isNotBlank()) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(8.dp)
+                                            .clip(CircleShape)
+                                            .background(MintAccent)
+                                            .align(Alignment.TopEnd)
                                     )
-                                    if (searchQuery.isNotBlank()) {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(8.dp)
-                                                .clip(CircleShape)
-                                                .background(MintAccent)
-                                                .align(Alignment.TopEnd)
-                                        )
-                                    }
                                 }
                             }
+                        }
 
-                            // Filter Icon Button
-                            IconButton(onClick = {
-                                tempFilterType = filterType
-                                tempMonthFilter = selectedMonthFilter
-                                showFilterSheet = true
-                            }) {
-                                Box {
-                                    Icon(
-                                        imageVector = Lucide.SlidersHorizontal,
-                                        contentDescription = "Filter Settings",
-                                        tint = Color.White,
-                                        modifier = Modifier.size(20.dp)
+                        // Filter Icon Button
+                        IconButton(onClick = {
+                            tempFilterType = filterType
+                            tempMonthFilter = selectedMonthFilter
+                            showFilterSheet = true
+                        }) {
+                            Box {
+                                Icon(
+                                    imageVector = Lucide.SlidersHorizontal,
+                                    contentDescription = "Filter Settings",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                if (filterType != 0 || selectedMonthFilter != YearMonth.from(currentDate)) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(8.dp)
+                                            .clip(CircleShape)
+                                            .background(MintAccent)
+                                            .align(Alignment.TopEnd)
                                     )
-                                    if (filterType != 0 || selectedMonthFilter != YearMonth.from(currentDate)) {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(8.dp)
-                                                .clip(CircleShape)
-                                                .background(MintAccent)
-                                                .align(Alignment.TopEnd)
-                                        )
-                                    }
                                 }
                             }
                         }
                     }
                 }
             }
+
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f),
+                verticalArrangement = Arrangement.spacedBy(16.dp),
+                contentPadding = PaddingValues(top = 16.dp, bottom = 120.dp)
+            ) {
 
             // 1b. MIDNIGHT NAVY BANK RECONCILIATION & CSV IMPORT CARD
             item(key = "bank_reconcile_card") {
@@ -629,17 +634,41 @@ fun TransactionsScreen(
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Icon(Lucide.ReceiptText, contentDescription = null, modifier = Modifier.size(40.dp), tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.5f))
+                            val hasActiveFilters = searchQuery.isNotBlank() ||
+                                filterType != 0 ||
+                                hideReconciled ||
+                                onlyNeedsApproval ||
+                                selectedMonthFilter != null
                             Text(
-                                text = if (searchQuery.isNotBlank()) "No matching transactions found." else "No transactions logged yet.",
+                                text = if (hasActiveFilters && transactions.isNotEmpty()) {
+                                    "No transactions match your current filters."
+                                } else {
+                                    "No transactions logged yet."
+                                },
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 textAlign = TextAlign.Center
                             )
-                            Text(
-                                text = "Tap the + button below to record your first transaction.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
-                            )
+                            if (hasActiveFilters && transactions.isNotEmpty()) {
+                                TextButton(
+                                    onClick = {
+                                        searchQuery = ""
+                                        filterType = 0
+                                        hideReconciled = false
+                                        onlyNeedsApproval = false
+                                        selectedMonthFilter = null
+                                    }
+                                ) {
+                                    Text("Reset Filters", fontWeight = FontWeight.Bold)
+                                }
+                            } else {
+                                Text(
+                                    text = "Tap the + button below to record your first transaction.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                                    textAlign = TextAlign.Center
+                                )
+                            }
                         }
                     }
                 }
@@ -746,12 +775,14 @@ fun TransactionsScreen(
                                         Spacer(modifier = Modifier.width(14.dp))
 
                                         // 2. Center Merchant & Envelope Subtitle
-                                        Column(modifier = Modifier.weight(1f)) {
+                                        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
                                             Text(
                                                 text = if (transaction.merchant.isNotBlank()) transaction.merchant else if (isIncome) "Income" else "Expense",
                                                 style = MaterialTheme.typography.titleMedium,
                                                 fontWeight = FontWeight.Bold,
-                                                color = Color.White
+                                                color = Color.White,
+                                                maxLines = 1,
+                                                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
                                             )
                                             Spacer(modifier = Modifier.height(2.dp))
                                             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -759,6 +790,9 @@ fun TransactionsScreen(
                                                     text = subLabel,
                                                     style = MaterialTheme.typography.bodySmall,
                                                     fontWeight = FontWeight.Bold,
+                                                    maxLines = 1,
+                                                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                                                    modifier = Modifier.weight(1f, fill = false),
                                                     color = when {
                                                         isBalanceOnly -> NavyTextMuted
                                                         isIncome -> MintAccent
@@ -853,6 +887,7 @@ fun TransactionsScreen(
                     }
                 }
             }
+            }
         }
 
         csvParseResult?.let { result ->
@@ -863,8 +898,8 @@ fun TransactionsScreen(
                 currentClearedBalance = bankSummary.clearedBalance,
                 onLearnPayeeRule = onLearnPayeeRule,
                 onDismiss = { csvParseResult = null },
-                onConfirmImport = { selectedRows, autoCreate ->
-                    onImportCsvRows(selectedRows, autoCreate)
+                onConfirmImport = { selectedRows, autoCreate, deferCategorization ->
+                    onImportCsvRows(selectedRows, autoCreate, deferCategorization)
                     csvParseResult = null
                 }
             )
@@ -887,6 +922,11 @@ fun TransactionsScreen(
         if (showSearchField) {
             val searchFocusRequester = remember { FocusRequester() }
             val keyboardController = LocalSoftwareKeyboardController.current
+
+            BackHandler(enabled = true) {
+                keyboardController?.hide()
+                showSearchField = false
+            }
 
             LaunchedEffect(Unit) {
                 searchFocusRequester.requestFocus()
@@ -1027,12 +1067,14 @@ fun TransactionsScreen(
         ModalBottomSheet(
             onDismissRequest = { showFilterSheet = false },
             sheetState = sheetState,
-            contentWindowInsets = { WindowInsets(0) }
+            contentWindowInsets = { WindowInsets(0) },
+            properties = budgetModalBottomSheetProperties()
         ) {
             Column(
                 modifier = Modifier
                     .padding(20.dp)
-                    .padding(bottom = 32.dp),
+                    .navigationBarsPadding()
+                    .padding(bottom = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(20.dp)
             ) {
                 Row(

@@ -3,6 +3,7 @@ package com.henry.budgetmvp.ui.components
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
@@ -25,17 +26,26 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import com.composables.icons.lucide.*
 import com.henry.budgetmvp.data.BudgetTransaction
 import com.henry.budgetmvp.data.IncomeStream
+import com.henry.budgetmvp.data.ReconcileStatus
+import com.henry.budgetmvp.data.TransactionSource
 import com.henry.budgetmvp.data.TransactionType
+import com.henry.budgetmvp.ui.theme.KeepWhiteStatusBarIcons
 import com.henry.budgetmvp.ui.theme.MintAccent
+import com.henry.budgetmvp.ui.theme.budgetModalBottomSheetProperties
 import com.henry.budgetmvp.ui.theme.MintOnAccent
 import com.henry.budgetmvp.ui.theme.NavyCardBorder
+import com.henry.budgetmvp.ui.theme.NavyCardGlow
 import com.henry.budgetmvp.ui.theme.NavyCardSurface
 import com.henry.budgetmvp.ui.theme.NavyTextMuted
 import com.henry.budgetmvp.ui.theme.NavyTrack
@@ -256,135 +266,434 @@ fun IncomeDetailSheet(
     currentDate: LocalDate = LocalDate.now(),
     onDismiss: () -> Unit,
     onEditStream: () -> Unit,
-    onEditTransaction: (BudgetTransaction) -> Unit
+    onEditTransaction: (BudgetTransaction) -> Unit,
+    onAddTransaction: (() -> Unit)? = null
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val currentYM = remember(currentDate) { YearMonth.from(currentDate) }
     val monthlyGoal = remember(stream, currentYM) { stream.getMonthlyGoalForMonth(currentYM) }
     val payDaysCount = remember(stream, currentYM) { stream.getPayDaysCountForMonth(currentYM) }
+    val monthLabel = remember(currentDate) { currentDate.format(DateTimeFormatter.ofPattern("MMMM yyyy")) }
 
-    val receivedAmount = transactions.sumOf { it.amount }
-    val remaining = monthlyGoal - receivedAmount
+    val sortedTransactions = remember(transactions) {
+        transactions
+            .filter { !TransactionSource.isBalanceOnly(it) }
+            .sortedByDescending { it.date }
+    }
+    val receivedAmount = remember(sortedTransactions) { sortedTransactions.sumOf { it.amount } }
+    val remaining = (monthlyGoal - receivedAmount).coerceAtLeast(0.0)
+    val progress = if (monthlyGoal > 0.0) (receivedAmount / monthlyGoal).toFloat().coerceIn(0f, 1f) else 0f
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        contentWindowInsets = { WindowInsets(0) }
+        containerColor = MaterialTheme.colorScheme.background,
+        contentWindowInsets = { WindowInsets(0) },
+        properties = budgetModalBottomSheetProperties()
     ) {
         CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
             Column(
                 modifier = Modifier
-                    .padding(16.dp)
                     .fillMaxWidth()
-                    .padding(bottom = 32.dp)
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 20.dp, vertical = 12.dp)
+                    .navigationBarsPadding()
+                    .padding(bottom = 20.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
+                // 1. Header
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column {
-                        Text(
-                            text = stream.sourceName,
-                            style = MaterialTheme.typography.headlineSmall,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Text(
-                            text = "$payDaysCount Paycheck${if (payDaysCount > 1) "s" else ""} Scheduled",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    IconButton(onClick = onEditStream) {
-                        Icon(Lucide.EllipsisVertical, contentDescription = "Edit Source")
-                    }
-                }
-
-                Spacer(modifier = Modifier.height(16.dp))
-
-                Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.3f))
-                ) {
                     Row(
-                        modifier = Modifier.padding(16.dp).fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.weight(1f).padding(end = 8.dp)
                     ) {
-                        if (monthlyGoal > 0) {
-                            Column {
-                                Text("Planned", style = MaterialTheme.typography.labelSmall)
-                                Text("$${"%,.2f".format(monthlyGoal)}", fontWeight = FontWeight.Bold)
-                            }
+                        Box(
+                            modifier = Modifier
+                                .size(42.dp)
+                                .clip(CircleShape)
+                                .background(MintAccent.copy(alpha = 0.16f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = if (stream.payScheduleType == "IRREGULAR") Lucide.Briefcase else Lucide.Banknote,
+                                contentDescription = null,
+                                tint = MintAccent,
+                                modifier = Modifier.size(20.dp)
+                            )
                         }
-                        Column {
-                            Text(if (monthlyGoal > 0) "Received" else "Total Received", style = MaterialTheme.typography.labelSmall)
-                            Text("$${"%,.2f".format(receivedAmount)}", fontWeight = FontWeight.Bold, color = Color(0xFF059669))
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = stream.sourceName,
+                                style = MaterialTheme.typography.titleLarge,
+                                fontWeight = FontWeight.ExtraBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = if (stream.payScheduleType == "IRREGULAR") {
+                                    "Irregular / Variable • $monthLabel"
+                                } else {
+                                    "$payDaysCount Paycheck${if (payDaysCount != 1) "s" else ""} Scheduled • $monthLabel"
+                                },
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
-                        if (monthlyGoal > 0) {
-                            Column {
-                                Text("Pending", style = MaterialTheme.typography.labelSmall)
-                                Text(
-                                    "$${"%,.2f".format(if (remaining > 0) remaining else 0.0)}", 
-                                    fontWeight = FontWeight.Bold,
-                                    color = if (remaining > 0) MaterialTheme.colorScheme.onSurfaceVariant else Color(0xFF059669)
-                                )
-                            }
+                    }
+
+                    Surface(
+                        onClick = onEditStream,
+                        shape = RoundedCornerShape(12.dp),
+                        color = NavyCardSurface,
+                        border = BorderStroke(1.dp, NavyCardBorder)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = Lucide.Pencil,
+                                contentDescription = "Edit Source",
+                                tint = MintAccent,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Text(
+                                text = "Edit",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White
+                            )
                         }
                     }
                 }
 
-                Spacer(modifier = Modifier.height(24.dp))
-
-                Text(
-                    text = "PAYMENT HISTORY",
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.ExtraBold,
-                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.7f)
-                )
-
-                Spacer(modifier = Modifier.height(8.dp))
-
-                if (transactions.isEmpty()) {
-                    Box(
-                        modifier = Modifier.fillMaxWidth().padding(vertical = 32.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            "No payments recorded yet.",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
+                // 2. Midnight Navy Summary Card
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(
+                            brush = Brush.radialGradient(
+                                colors = listOf(NavyCardGlow, NavyCardSurface),
+                                center = Offset(420f, 120f),
+                                radius = 560f
+                            )
                         )
-                    }
-                } else {
-                    transactions.forEach { transaction ->
+                        .border(1.dp, NavyCardBorder, RoundedCornerShape(18.dp))
+                        .padding(16.dp)
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { onEditTransaction(transaction) }
-                                .padding(vertical = 12.dp),
+                            modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
+                            verticalAlignment = Alignment.Bottom
                         ) {
-                            Column {
-                                Text(
-                                    text = formatIsoDate(transaction.date),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                                Text(
-                                    text = if (transaction.merchant.isNotBlank()) transaction.merchant else "Income Payment",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = FontWeight.Bold
+                            if (monthlyGoal > 0) {
+                                Column {
+                                    Text(
+                                        text = "PLANNED",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                        color = NavyTextMuted,
+                                        letterSpacing = 0.6.sp
+                                    )
+                                    Text(
+                                        text = "$${"%,.2f".format(monthlyGoal)}",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = Color.White
+                                    )
+                                }
+                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                    Text(
+                                        text = "RECEIVED",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                        color = NavyTextMuted,
+                                        letterSpacing = 0.6.sp
+                                    )
+                                    Text(
+                                        text = "$${"%,.2f".format(receivedAmount)}",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.Black,
+                                        color = MintAccent
+                                    )
+                                }
+                                Column(horizontalAlignment = Alignment.End) {
+                                    Text(
+                                        text = "PENDING",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                        color = NavyTextMuted,
+                                        letterSpacing = 0.6.sp
+                                    )
+                                    Text(
+                                        text = "$${"%,.2f".format(remaining)}",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (remaining > 0.01) Color.White else MintAccent
+                                    )
+                                }
+                            } else {
+                                Column {
+                                    Text(
+                                        text = "TOTAL RECEIVED",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                        color = NavyTextMuted,
+                                        letterSpacing = 0.6.sp
+                                    )
+                                    Text(
+                                        text = "$${"%,.2f".format(receivedAmount)}",
+                                        style = MaterialTheme.typography.headlineSmall,
+                                        fontWeight = FontWeight.Black,
+                                        color = MintAccent
+                                    )
+                                }
+                                Surface(
+                                    color = MintAccent.copy(alpha = 0.16f),
+                                    shape = RoundedCornerShape(50)
+                                ) {
+                                    Text(
+                                        text = "${sortedTransactions.size} logged",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MintAccent,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                    )
+                                }
+                            }
+                        }
+
+                        if (monthlyGoal > 0) {
+                            LinearProgressIndicator(
+                                progress = { progress },
+                                modifier = Modifier.fillMaxWidth().height(6.dp),
+                                color = MintAccent,
+                                trackColor = NavyTrack,
+                                strokeCap = StrokeCap.Round,
+                                drawStopIndicator = {},
+                                gapSize = 0.dp
+                            )
+                        }
+                    }
+                }
+
+                // 3. Payment History Header + Quick Log Action
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "PAYMENT HISTORY (${sortedTransactions.size})",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        letterSpacing = 0.7.sp
+                    )
+                    if (onAddTransaction != null) {
+                        TextButton(
+                            onClick = onAddTransaction,
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                        ) {
+                            Icon(Lucide.Plus, contentDescription = null, tint = MintAccent, modifier = Modifier.size(14.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                text = "Log Payment",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = MintAccent
+                            )
+                        }
+                    }
+                }
+
+                // 4. Clean Navy Transactions Card (Matches TransactionsScreen)
+                if (sortedTransactions.isEmpty()) {
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(18.dp),
+                        color = NavyCardSurface,
+                        border = BorderStroke(1.dp, NavyCardBorder)
+                    ) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 28.dp, horizontal = 20.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(44.dp)
+                                    .clip(CircleShape)
+                                    .background(MintAccent.copy(alpha = 0.14f)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Lucide.ReceiptText,
+                                    contentDescription = null,
+                                    tint = MintAccent,
+                                    modifier = Modifier.size(20.dp)
                                 )
                             }
                             Text(
-                                text = "+$${"%,.2f".format(transaction.amount)}",
-                                style = MaterialTheme.typography.bodyLarge,
+                                text = "No payments recorded yet",
+                                style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.Bold,
-                                color = Color(0xFF059669)
+                                color = Color.White
+                            )
+                            Text(
+                                text = "Logged paychecks or imported bank deposits linked to ${stream.sourceName} will appear here.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = NavyTextMuted,
+                                textAlign = TextAlign.Center
                             )
                         }
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
+                    }
+                } else {
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(18.dp),
+                        color = NavyCardSurface,
+                        border = BorderStroke(1.dp, NavyCardBorder)
+                    ) {
+                        Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)) {
+                            sortedTransactions.forEachIndexed { index, transaction ->
+                                val parsedDate = try {
+                                    LocalDate.parse(transaction.date.take(10))
+                                } catch (_: Exception) {
+                                    LocalDate.now()
+                                }
+                                val monthStr = parsedDate.format(DateTimeFormatter.ofPattern("MMM"))
+                                val dayStr = parsedDate.format(DateTimeFormatter.ofPattern("dd"))
+                                val isLocked = transaction.reconcileStatus == ReconcileStatus.RECONCILED
+                                val isCleared = transaction.reconcileStatus == ReconcileStatus.CLEARED
+                                val cleanedNote = transaction.note.trim().takeIf {
+                                    it.isNotBlank() &&
+                                        !it.equals("Imported via CSV", ignoreCase = true) &&
+                                        !it.equals("Imported via PDF", ignoreCase = true)
+                                }
+                                val subtitle = when {
+                                    cleanedNote != null -> cleanedNote
+                                    isLocked -> "Reconciled"
+                                    isCleared -> "Cleared"
+                                    else -> formatIsoDate(transaction.date)
+                                }
+
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable { onEditTransaction(transaction) }
+                                        .padding(vertical = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    // Circular Date Badge
+                                    Box(
+                                        modifier = Modifier
+                                            .size(42.dp)
+                                            .clip(CircleShape)
+                                            .background(NavyTrack.copy(alpha = 0.45f))
+                                            .border(1.2.dp, NavyCardBorder, CircleShape),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                            Text(
+                                                text = monthStr,
+                                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = NavyTextMuted,
+                                                lineHeight = 11.sp
+                                            )
+                                            Text(
+                                                text = dayStr,
+                                                style = MaterialTheme.typography.labelMedium.copy(fontSize = 13.sp),
+                                                fontWeight = FontWeight.Bold,
+                                                color = Color.White,
+                                                lineHeight = 14.sp
+                                            )
+                                        }
+                                    }
+
+                                    Spacer(modifier = Modifier.width(12.dp))
+
+                                    // Merchant & Subtitle (properly weighted so it never crowds the amount)
+                                    Column(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .padding(end = 10.dp),
+                                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                                    ) {
+                                        Text(
+                                            text = if (transaction.merchant.isNotBlank()) transaction.merchant else stream.sourceName,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            color = Color.White,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            if (isLocked) {
+                                                Icon(
+                                                    imageVector = Lucide.Lock,
+                                                    contentDescription = null,
+                                                    tint = MintAccent,
+                                                    modifier = Modifier.size(11.dp)
+                                                )
+                                            } else if (isCleared) {
+                                                Icon(
+                                                    imageVector = Lucide.Check,
+                                                    contentDescription = null,
+                                                    tint = MintAccent,
+                                                    modifier = Modifier.size(12.dp)
+                                                )
+                                            }
+                                            Text(
+                                                text = subtitle,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = NavyTextMuted,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+
+                                    // Amount + Tap Chevron
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Text(
+                                            text = "+$${"%,.2f".format(transaction.amount)}",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.Black,
+                                            color = MintAccent,
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                        Icon(
+                                            imageVector = Lucide.ChevronRight,
+                                            contentDescription = null,
+                                            tint = NavyTextMuted.copy(alpha = 0.7f),
+                                            modifier = Modifier.size(15.dp)
+                                        )
+                                    }
+                                }
+
+                                if (index < sortedTransactions.lastIndex) {
+                                    HorizontalDivider(
+                                        color = NavyCardBorder.copy(alpha = 0.7f),
+                                        thickness = 1.dp
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -404,9 +713,8 @@ fun IncomeEntrySheet(
 ) {
     var source by remember { mutableStateOf(targetStream?.sourceName ?: "") }
     var amount by remember { mutableStateOf(targetStream?.monthlyAmount?.let { if (it == 0.0) "" else it.toString() } ?: "") }
-    
-    var payScheduleType by remember { mutableStateOf(targetStream?.payScheduleType ?: "BI_WEEKLY") }
-    var lastRecurringScheduleType by remember {
+
+    var payScheduleType by remember {
         mutableStateOf(
             if (targetStream?.payScheduleType != null && targetStream.payScheduleType != "IRREGULAR") {
                 targetStream.payScheduleType
@@ -425,14 +733,16 @@ fun IncomeEntrySheet(
     val focusManager = LocalFocusManager.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val commaTransformation = remember { ThousandsSeparatorTransformation() }
-    val isIrregular = payScheduleType == "IRREGULAR"
+    val typedAmount = amount.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
+    val isIrregular = amount.isBlank() || typedAmount <= 0.0
 
     val isFormValid by remember {
         derivedStateOf {
-            if (payScheduleType == "IRREGULAR") {
-                source.isNotBlank() && (amount.isBlank() || (amount.toDoubleOrNull() ?: -1.0) >= 0.0)
+            val parsed = amount.toDoubleOrNull()
+            if (amount.isBlank() || (parsed != null && parsed == 0.0)) {
+                source.isNotBlank()
             } else {
-                source.isNotBlank() && (amount.toDoubleOrNull() ?: 0.0) > 0 &&
+                source.isNotBlank() && (parsed ?: 0.0) > 0.0 &&
                     (if (payScheduleType == "WEEKLY" || payScheduleType == "BI_WEEKLY") anchorDate.isNotBlank() else selectedPayDays.isNotEmpty())
             }
         }
@@ -441,11 +751,18 @@ fun IncomeEntrySheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        contentWindowInsets = { WindowInsets(0) }
+        contentWindowInsets = { WindowInsets(0) },
+        properties = budgetModalBottomSheetProperties()
     ) {
         CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
             Column(
-                modifier = Modifier.padding(16.dp).verticalScroll(rememberScrollState()).padding(bottom = 32.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(16.dp)
+                    .navigationBarsPadding()
+                    .imePadding()
+                    .padding(bottom = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(18.dp)
             ) {
                 Text(
@@ -454,53 +771,13 @@ fun IncomeEntrySheet(
                     fontWeight = FontWeight.Bold
                 )
 
-                // Income Cadence Mode Switcher (Recurring vs Irregular / Contractor)
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f))
-                        .padding(3.dp),
-                    horizontalArrangement = Arrangement.spacedBy(3.dp)
-                ) {
-                    val modes = listOf(false to "Recurring Schedule", true to "Irregular / Contractor")
-                    modes.forEach { (irregularOption, label) ->
-                        val selected = isIrregular == irregularOption
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .clip(RoundedCornerShape(9.dp))
-                                .background(if (selected) NavyCardSurface else Color.Transparent)
-                                .clickable {
-                                    if (irregularOption) {
-                                        if (payScheduleType != "IRREGULAR") {
-                                            lastRecurringScheduleType = payScheduleType
-                                        }
-                                        payScheduleType = "IRREGULAR"
-                                    } else {
-                                        payScheduleType = lastRecurringScheduleType
-                                    }
-                                }
-                                .padding(vertical = 9.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = label,
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                color = if (selected) Color.White else MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-                }
-
                 OutlinedTextField(
                     value = source,
                     onValueChange = { source = it },
                     label = { Text("Income Source Name") },
                     placeholder = {
                         Text(
-                            text = if (isIrregular) "e.g., Contract Billing, Freelance, Side Gig" else "e.g., Main Paycheck, Salary",
+                            text = "e.g., Main Paycheck, Contract Billing, Side Gig",
                             color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f)
                         )
                     },
@@ -520,22 +797,24 @@ fun IncomeEntrySheet(
                             if (input.count { it.toString() == "." } <= 1 && input.all { it.isDigit() || it.toString() == "." }) { amount = input }
                         },
                         label = {
-                            Text(if (isIrregular) "Estimated Monthly Income (Optional)" else "Paycheck Amount")
+                            Text("Paycheck Amount (Optional)")
                         },
-                        placeholder = { Text("$0.00", color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)) },
+                        placeholder = { Text("Leave blank for irregular / contractor", color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)) },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Done),
                         keyboardActions = KeyboardActions(onDone = { focusManager.clearFocus() }),
                         visualTransformation = commaTransformation,
                         modifier = Modifier.fillMaxWidth(),
                         singleLine = true
                     )
-                    if (isIrregular) {
-                        Text(
-                            text = "Leave blank (or $0) if your billing varies every month — any payment you log under this source automatically adds to your Ready to Assign balance.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
+                    Text(
+                        text = if (isIrregular) {
+                            "Leave blank if your paydays or amounts vary — any payment you log under this source automatically adds to your Ready to Assign balance."
+                        } else {
+                            "Enter a fixed paycheck amount to set a recurring pay schedule, or clear it to treat this as irregular income."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
 
                 if (isIrregular) {
@@ -566,13 +845,13 @@ fun IncomeEntrySheet(
                             Spacer(modifier = Modifier.width(12.dp))
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = "Flexible / As-Billed Pay Schedule",
+                                    text = "Irregular / Contractor Income",
                                     style = MaterialTheme.typography.bodyMedium,
                                     fontWeight = FontWeight.Bold,
                                     color = Color.White
                                 )
                                 Text(
-                                    text = "No fixed paydays required. Record income transactions whenever clients pay an invoice.",
+                                    text = "No pay schedule needed. Log income transactions under this source whenever you get paid.",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = NavyTextMuted
                                 )
@@ -580,7 +859,7 @@ fun IncomeEntrySheet(
                         }
                     }
                 } else {
-                    // Multi-Select Payday Trigger Card
+                    // Multi-Select Payday Trigger Card (shown automatically once an amount is entered)
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text("Pay Schedule", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
                         
@@ -605,8 +884,8 @@ fun IncomeEntrySheet(
                                     Spacer(modifier = Modifier.width(16.dp))
                                     Column {
                                         val scheduleLabel = when(payScheduleType) {
-                                            "WEEKLY" -> "Weekly (Starting ${anchorDate})"
-                                            "BI_WEEKLY" -> "Every 2 Weeks (Starting ${anchorDate})"
+                                            "WEEKLY" -> if (anchorDate.isNotBlank()) "Weekly (Starting $anchorDate)" else "Weekly (Tap to pick start date)"
+                                            "BI_WEEKLY" -> if (anchorDate.isNotBlank()) "Every 2 Weeks (Starting $anchorDate)" else "Every 2 Weeks (Tap to pick start date)"
                                             "TWICE_MONTHLY" -> "Twice Monthly"
                                             "MONTHLY" -> "Monthly"
                                             else -> "Custom Dates"
@@ -617,8 +896,9 @@ fun IncomeEntrySheet(
                                             fontWeight = FontWeight.SemiBold
                                         )
                                         Text(
-                                            text = if (payScheduleType == "WEEKLY" || payScheduleType == "BI_WEEKLY") "Dynamic Schedule" 
-                                                   else if (selectedPayDays.isEmpty()) "No days selected" 
+                                            text = if (payScheduleType == "WEEKLY" || payScheduleType == "BI_WEEKLY") {
+                                                if (anchorDate.isNotBlank()) "Dynamic Schedule" else "Select your next payday"
+                                            } else if (selectedPayDays.isEmpty()) "No days selected" 
                                                    else selectedPayDays.sorted().joinToString(", ") { "Day $it" },
                                             style = MaterialTheme.typography.labelSmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -634,7 +914,6 @@ fun IncomeEntrySheet(
                             }
                         }
 
-                        val typedAmount = amount.toDoubleOrNull() ?: 0.0
                         val previewYM = remember { YearMonth.now() }
                         val tempStream = remember(typedAmount, payScheduleType, anchorDate, selectedPayDays) {
                             IncomeStream(
@@ -694,10 +973,12 @@ fun IncomeEntrySheet(
 
                 Button(
                     onClick = { 
+                        val finalAmount = if (isIrregular) 0.0 else typedAmount
+                        val finalScheduleType = if (isIrregular) "IRREGULAR" else payScheduleType
                         onConfirm(
                             source.trim(), 
-                            amount.toDoubleOrNull() ?: 0.0, 
-                            payScheduleType,
+                            finalAmount, 
+                            finalScheduleType,
                             if (isIrregular) "" else anchorDate,
                             if (isIrregular) "" else selectedPayDays.sorted().joinToString(",")
                         ) 
@@ -770,6 +1051,7 @@ fun Material3MultiDatePickerDialog(
 
     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
         androidx.compose.ui.window.Dialog(onDismissRequest = onDismiss) {
+            KeepWhiteStatusBarIcons()
             Surface(
                 shape = RoundedCornerShape(28.dp),
                 color = MaterialTheme.colorScheme.surfaceContainerHigh,

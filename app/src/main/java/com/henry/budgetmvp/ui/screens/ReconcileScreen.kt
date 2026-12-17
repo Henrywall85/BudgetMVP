@@ -70,7 +70,7 @@ fun ReconcileScreen(
     onLearnPayeeRule: (rawMerchant: String, cleanName: String, itemId: String?, itemName: String, catName: String) -> Unit = { _, _, _, _, _ -> },
     onEditTransaction: (BudgetTransaction) -> Unit,
     onReconcile: (actualBankBalance: Double, createAdjustment: Boolean) -> Unit,
-    onImportCsvRows: (List<ParsedCsvTransaction>, Boolean) -> Unit,
+    onImportCsvRows: (List<ParsedCsvTransaction>, Boolean, Boolean) -> Unit,
     onApproveCaptureQuick: (CapturedNotification) -> Unit,
     onReviewCaptureInEditor: (CapturedNotification) -> Unit,
     onDismissCapture: (String) -> Unit,
@@ -716,9 +716,7 @@ fun ReconcileScreen(
                     Card(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clickable {
-                                if (!isLocked) onToggleCleared(tx) else onEditTransaction(tx)
-                            },
+                            .clickable { onEditTransaction(tx) },
                         shape = RoundedCornerShape(14.dp),
                         colors = CardDefaults.cardColors(
                             containerColor = if (isCleared) NavyCardSurface else MaterialTheme.colorScheme.surface
@@ -738,25 +736,32 @@ fun ReconcileScreen(
                                 .padding(horizontal = 14.dp, vertical = 12.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            // Cleared / Locked Indicator
+                            // Cleared / Locked Indicator (tap circle to toggle Cleared; tap row body to edit/categorize)
                             Box(
                                 modifier = Modifier
-                                    .size(28.dp)
+                                    .size(36.dp)
                                     .clip(CircleShape)
-                                    .background(
-                                        when {
-                                            isLocked -> BrandEmerald.copy(alpha = 0.14f)
-                                            isCleared -> MintAccent
-                                            else -> Color.Transparent
-                                        }
-                                    )
-                                    .border(
-                                        width = if (isCleared || isLocked) 0.dp else 1.5.dp,
-                                        color = MaterialTheme.colorScheme.outline,
-                                        shape = CircleShape
-                                    ),
+                                    .clickable(enabled = !isLocked) { onToggleCleared(tx) },
                                 contentAlignment = Alignment.Center
                             ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(28.dp)
+                                        .clip(CircleShape)
+                                        .background(
+                                            when {
+                                                isLocked -> BrandEmerald.copy(alpha = 0.14f)
+                                                isCleared -> MintAccent
+                                                else -> Color.Transparent
+                                            }
+                                        )
+                                        .border(
+                                            width = if (isCleared || isLocked) 0.dp else 1.5.dp,
+                                            color = MaterialTheme.colorScheme.outline,
+                                            shape = CircleShape
+                                        ),
+                                    contentAlignment = Alignment.Center
+                                ) {
                                 when {
                                     isLocked -> Icon(
                                         imageVector = Lucide.Lock,
@@ -770,6 +775,7 @@ fun ReconcileScreen(
                                         tint = MintOnAccent,
                                         modifier = Modifier.size(16.dp)
                                     )
+                                }
                                 }
                             }
 
@@ -997,13 +1003,11 @@ fun ReconcileScreen(
                         ReconcileMatchVerdict.MATCHES_CLEARED -> {
                             Button(
                                 onClick = {
-                                    if (actual != null) {
-                                        onReconcile(actual, false)
-                                        lastCelebratedBalance = actual
-                                        activeTargetBankBalance = null
-                                        showReconcileDialog = false
-                                        showSuccessCelebration = true
-                                    }
+                                    onReconcile(actual, false)
+                                    lastCelebratedBalance = actual
+                                    activeTargetBankBalance = null
+                                    showReconcileDialog = false
+                                    showSuccessCelebration = true
                                 },
                                 colors = ButtonDefaults.buttonColors(containerColor = MintAccent, contentColor = MintOnAccent)
                             ) {
@@ -1027,13 +1031,11 @@ fun ReconcileScreen(
                         ReconcileMatchVerdict.NEEDS_ADJUSTMENT -> {
                             Button(
                                 onClick = {
-                                    if (actual != null) {
-                                        onReconcile(actual, true)
-                                        lastCelebratedBalance = actual
-                                        activeTargetBankBalance = null
-                                        showReconcileDialog = false
-                                        showSuccessCelebration = true
-                                    }
+                                    onReconcile(actual, true)
+                                    lastCelebratedBalance = actual
+                                    activeTargetBankBalance = null
+                                    showReconcileDialog = false
+                                    showSuccessCelebration = true
                                 },
                                 colors = ButtonDefaults.buttonColors(containerColor = MintAccent, contentColor = MintOnAccent)
                             ) {
@@ -1056,7 +1058,7 @@ fun ReconcileScreen(
                     TextButton(onClick = { reconcileStep = 1 }) {
                         Text("No, Enter Balance")
                     }
-                } else if (verdict == ReconcileMatchVerdict.NEEDS_ADJUSTMENT && parsedEntered != null) {
+                } else if (verdict == ReconcileMatchVerdict.NEEDS_ADJUSTMENT) {
                     TextButton(
                         onClick = {
                             activeTargetBankBalance = parsedEntered
@@ -1113,8 +1115,8 @@ fun ReconcileScreen(
             currentClearedBalance = summary.clearedBalance,
             onLearnPayeeRule = onLearnPayeeRule,
             onDismiss = { csvParseResult = null },
-            onConfirmImport = { selectedRows, autoCreate ->
-                onImportCsvRows(selectedRows, autoCreate)
+            onConfirmImport = { selectedRows, autoCreate, deferCategorization ->
+                onImportCsvRows(selectedRows, autoCreate, deferCategorization)
                 result.detectedEndingBalance?.let { csvBal ->
                     activeTargetBankBalance = csvBal
                 }
@@ -1158,7 +1160,7 @@ fun CsvImportPreviewSheet(
     currentClearedBalance: Double? = null,
     onLearnPayeeRule: (rawMerchant: String, cleanName: String, itemId: String?, itemName: String, catName: String) -> Unit = { _, _, _, _, _ -> },
     onDismiss: () -> Unit,
-    onConfirmImport: (List<ParsedCsvTransaction>, Boolean) -> Unit
+    onConfirmImport: (List<ParsedCsvTransaction>, Boolean, Boolean) -> Unit
 ) {
     val selectedRowIndices = remember(parseResult) {
         mutableStateMapOf<Int, Boolean>().apply {
@@ -1176,6 +1178,7 @@ fun CsvImportPreviewSheet(
             }
         }
     }
+    var organizeLater by remember(parseResult) { mutableStateOf(false) }
     var autoCreateMissing by remember(parseResult) { mutableStateOf(true) }
     var pickingRowForEnvelope by remember { mutableStateOf<ParsedCsvTransaction?>(null) }
 
@@ -1184,12 +1187,16 @@ fun CsvImportPreviewSheet(
     val beforeCutoffCount = parseResult.rows.count { it.isBeforeReconciledCutoff }
     val matchedExistingCount = parseResult.rows.count { it.matchedTransactionId != null && selectedRowIndices[it.rowIndex] == true }
     val expenseRows = parseResult.rows.filter { it.type == TransactionType.EXPENSE && selectedRowIndices[it.rowIndex] == true && it.matchedTransactionId == null }
+    val hasAnyExpenses = parseResult.rows.any { it.type == TransactionType.EXPENSE }
     val categorizedCount = expenseRows.count { assignedItemByRow[it.rowIndex] != null }
     val uncategorizedCount = expenseRows.size - categorizedCount
 
+    val previewSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     ModalBottomSheet(
         onDismissRequest = onDismiss,
-        containerColor = MaterialTheme.colorScheme.surface
+        sheetState = previewSheetState,
+        containerColor = MaterialTheme.colorScheme.surface,
+        properties = budgetModalBottomSheetProperties()
     ) {
         Column(
             modifier = Modifier
@@ -1291,8 +1298,53 @@ fun CsvImportPreviewSheet(
                 }
             }
 
-            // Auto-Create Missing Categories & Items Toggle
-            if (uncategorizedCount > 0 || categoriesWithItems.isEmpty()) {
+            // Organize in Envelopes Later Toggle (sends all expenses to Uncategorized, keeps incomes linked)
+            if (hasAnyExpenses) {
+                Spacer(modifier = Modifier.height(8.dp))
+                Surface(
+                    color = if (organizeLater) StatusAmber.copy(alpha = 0.14f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(
+                        1.dp,
+                        if (organizeLater) StatusAmber.copy(alpha = 0.55f) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { organizeLater = !organizeLater }
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                            Text(
+                                text = "Organize in envelopes later",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = if (organizeLater) {
+                                    "All ${expenseRows.size} expense${if (expenseRows.size == 1) "" else "s"} will go to Uncategorized (Assign Later) — incomes stay linked"
+                                } else {
+                                    "Switch on to skip categorizing now and sort expenses later"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = organizeLater,
+                            onCheckedChange = { organizeLater = it }
+                        )
+                    }
+                }
+            }
+
+            // Auto-Create Missing Categories & Items Toggle (only when organizing envelopes during import)
+            if (!organizeLater && (uncategorizedCount > 0 || categoriesWithItems.isEmpty())) {
                 Spacer(modifier = Modifier.height(8.dp))
                 Surface(
                     color = if (autoCreateMissing) BrandTeal.copy(alpha = 0.12f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
@@ -1450,23 +1502,26 @@ fun CsvImportPreviewSheet(
                                     }
                                 } else if (!isIncome) {
                                     val pillBg = when {
+                                        organizeLater -> StatusAmber.copy(alpha = 0.16f)
                                         matchedEnv != null -> BrandEmerald.copy(alpha = 0.14f)
                                         willAutoCreate -> BrandTeal.copy(alpha = 0.14f)
                                         else -> StatusAmber.copy(alpha = 0.16f)
                                     }
                                     val pillFg = when {
+                                        organizeLater -> Color(0xFFD97706)
                                         matchedEnv != null -> BrandEmeraldDark
                                         willAutoCreate -> BrandTeal
-                                        else -> Color(0xFFB45309)
+                                        else -> Color(0xFFD97706)
                                     }
                                     val pillText = when {
+                                        organizeLater -> "Uncategorized (Assign Later)"
                                         matchedEnv != null -> matchedEnv
                                         willAutoCreate -> autoCreateLabel
                                         else -> "+ Assign Category"
                                     }
                                     Surface(
                                         onClick = {
-                                            if (categoriesWithItems.isNotEmpty()) {
+                                            if (!organizeLater && categoriesWithItems.isNotEmpty()) {
                                                 pickingRowForEnvelope = row
                                             }
                                         },
@@ -1477,7 +1532,7 @@ fun CsvImportPreviewSheet(
                                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
                                             verticalAlignment = Alignment.CenterVertically
                                         ) {
-                                            if (willAutoCreate) {
+                                            if (!organizeLater && willAutoCreate) {
                                                 Icon(
                                                     imageVector = Lucide.Sparkles,
                                                     contentDescription = null,
@@ -1492,7 +1547,7 @@ fun CsvImportPreviewSheet(
                                                 fontWeight = FontWeight.Bold,
                                                 color = pillFg
                                             )
-                                            if (categoriesWithItems.isNotEmpty()) {
+                                            if (!organizeLater && categoriesWithItems.isNotEmpty()) {
                                                 Spacer(modifier = Modifier.width(3.dp))
                                                 Icon(
                                                     imageVector = Lucide.ChevronDown,
@@ -1530,8 +1585,18 @@ fun CsvImportPreviewSheet(
                 onClick = {
                     val chosen = parseResult.rows
                         .filter { selectedRowIndices[it.rowIndex] == true }
-                        .map { row -> row.copy(suggestedItemId = assignedItemByRow[row.rowIndex]) }
-                    onConfirmImport(chosen, autoCreateMissing)
+                        .map { row ->
+                            if (organizeLater && row.type == TransactionType.EXPENSE) {
+                                row.copy(
+                                    suggestedItemId = null,
+                                    suggestedCategoryName = null,
+                                    suggestedItemName = null
+                                )
+                            } else {
+                                row.copy(suggestedItemId = assignedItemByRow[row.rowIndex])
+                            }
+                        }
+                    onConfirmImport(chosen, if (organizeLater) false else autoCreateMissing, organizeLater)
                 },
                 enabled = selectedCount > 0,
                 modifier = Modifier.fillMaxWidth().height(50.dp),
@@ -1544,7 +1609,11 @@ fun CsvImportPreviewSheet(
                 Icon(Lucide.Check, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(
-                    text = "Import $selectedCount Transactions",
+                    text = if (organizeLater) {
+                        "Import $selectedCount (Assign Later)"
+                    } else {
+                        "Import $selectedCount Transactions"
+                    },
                     fontWeight = FontWeight.ExtraBold
                 )
             }
@@ -1559,12 +1628,12 @@ fun CsvImportPreviewSheet(
             onSelect = { pickedCat, pickedItem ->
                 val newId = pickedItem?.id
                 assignedItemByRow[targetRow.rowIndex] = newId
-                if (newId != null && pickedItem != null) {
+                if (pickedItem != null) {
                     // Save a persistent PayeeRule so future months auto-categorize & rename this merchant!
                     onLearnPayeeRule(
                         targetRow.rawBankMerchant.ifBlank { targetRow.merchant },
                         targetRow.merchant,
-                        newId,
+                        pickedItem.id,
                         pickedItem.name,
                         pickedCat?.category?.name.orEmpty()
                     )
@@ -1576,7 +1645,7 @@ fun CsvImportPreviewSheet(
                             if (other.type == TransactionType.EXPENSE && assignedItemByRow[other.rowIndex] == null) {
                                 val otherNorm = MerchantCategorizer.normalize(other.merchant)
                                 if (otherNorm == targetNorm || otherNorm.startsWith(targetPrefix)) {
-                                    assignedItemByRow[other.rowIndex] = newId
+                                    assignedItemByRow[other.rowIndex] = pickedItem.id
                                 }
                             }
                         }
@@ -1599,12 +1668,27 @@ fun CapturedNotificationsSheet(
     onInjectSample: () -> Unit
 ) {
     val context = LocalContext.current
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
     var captureEnabled by remember { mutableStateOf(NotificationCapturePrefs.isEnabled(context)) }
     var hasPermission by remember { mutableStateOf(NotificationCapturePrefs.hasSystemPermission(context)) }
 
+    DisposableEffect(lifecycleOwner) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                hasPermission = NotificationCapturePrefs.hasSystemPermission(context)
+                captureEnabled = NotificationCapturePrefs.isEnabled(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    val captureSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     ModalBottomSheet(
         onDismissRequest = onDismiss,
-        containerColor = MaterialTheme.colorScheme.surface
+        sheetState = captureSheetState,
+        containerColor = MaterialTheme.colorScheme.surface,
+        properties = budgetModalBottomSheetProperties()
     ) {
         Column(
             modifier = Modifier
@@ -1747,7 +1831,10 @@ fun CapturedNotificationsSheet(
                         Card(
                             shape = RoundedCornerShape(14.dp),
                             colors = CardDefaults.cardColors(containerColor = NavyCardSurface),
-                            border = BorderStroke(1.dp, NavyCardBorder)
+                            border = BorderStroke(
+                                1.dp,
+                                if (isIncome) MintAccent.copy(alpha = 0.5f) else NavyCardBorder
+                            )
                         ) {
                             Column(
                                 modifier = Modifier.fillMaxWidth().padding(14.dp),
@@ -1758,12 +1845,37 @@ fun CapturedNotificationsSheet(
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.Top
                                 ) {
-                                    Column(modifier = Modifier.weight(1f)) {
+                                    Column(modifier = Modifier.weight(1f).padding(end = 10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        Surface(
+                                            shape = RoundedCornerShape(50),
+                                            color = if (isIncome) MintAccent.copy(alpha = 0.16f) else CoralSoft.copy(alpha = 0.16f)
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = if (isIncome) Lucide.ArrowDownLeft else Lucide.ArrowUpRight,
+                                                    contentDescription = null,
+                                                    tint = if (isIncome) MintAccent else CoralSoft,
+                                                    modifier = Modifier.size(11.dp)
+                                                )
+                                                Text(
+                                                    text = if (isIncome) "INCOME DEPOSIT" else "EXPENSE",
+                                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                                    fontWeight = FontWeight.ExtraBold,
+                                                    color = if (isIncome) MintAccent else CoralSoft
+                                                )
+                                            }
+                                        }
                                         Text(
                                             text = capture.parsedMerchant,
                                             style = MaterialTheme.typography.titleSmall,
                                             fontWeight = FontWeight.Bold,
-                                            color = Color.White
+                                            color = Color.White,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
                                         )
                                         Text(
                                             text = "${capture.appLabel} • ${formatCaptureTime(capture.capturedAtMillis)}",
@@ -1774,7 +1886,7 @@ fun CapturedNotificationsSheet(
                                     Text(
                                         text = "${if (isIncome) "+" else "-"}$${"%,.2f".format(capture.parsedAmount)}",
                                         style = MaterialTheme.typography.titleMedium,
-                                        fontWeight = FontWeight.Bold,
+                                        fontWeight = FontWeight.Black,
                                         color = if (isIncome) MintAccent else Color.White
                                     )
                                 }

@@ -39,6 +39,27 @@ data class CsvParseResult(
 
 object CsvStatementParser {
 
+    private val DATE_FORMATTERS_DMY = listOf(
+        DateTimeFormatter.ISO_LOCAL_DATE,
+        DateTimeFormatter.ofPattern("yyyy/MM/dd", Locale.US),
+        DateTimeFormatter.ofPattern("dd/MM/yyyy", Locale.US),
+        DateTimeFormatter.ofPattern("d/M/yyyy", Locale.US),
+        DateTimeFormatter.ofPattern("dd-MM-yyyy", Locale.US),
+        DateTimeFormatter.ofPattern("dd/MM/yy", Locale.US),
+        DateTimeFormatter.ofPattern("d/M/yy", Locale.US),
+        DateTimeFormatter.ofPattern("MM/dd/yyyy", Locale.US),
+        DateTimeFormatter.ofPattern("M/d/yyyy", Locale.US),
+        DateTimeFormatter.ofPattern("MM-dd-yyyy", Locale.US),
+        DateTimeFormatter.ofPattern("MMM d, yyyy", Locale.US),
+        DateTimeFormatter.ofPattern("MMM dd, yyyy", Locale.US),
+        DateTimeFormatter.ofPattern("dd-MMM-yyyy", Locale.US),
+        DateTimeFormatter.ofPattern("d-MMM-yyyy", Locale.US),
+        DateTimeFormatter.ofPattern("MM/dd/yy", Locale.US),
+        DateTimeFormatter.ofPattern("M/d/yy", Locale.US)
+    )
+
+    private val NUMERIC_DATE_PARTS = Regex("""^(\d{1,2})[/\-](\d{1,2})[/\-](\d{2,4})$""")
+
     private val DATE_FORMATTERS = listOf(
         DateTimeFormatter.ISO_LOCAL_DATE,
         DateTimeFormatter.ofPattern("MM/dd/yyyy", Locale.US),
@@ -138,13 +159,26 @@ object CsvStatementParser {
 
         val merchantToItemHistory = MerchantCategorizer.buildHistoryMap(existingTransactions)
 
+        // Pre-scan the date column to detect dd/MM/yyyy files consistently across all rows
+        var sawFirstOver12 = false
+        var sawSecondOver12 = false
+        for (cols in dataRows) {
+            val token = cols.getOrNull(dateIdx).orEmpty().trim().substringBefore("T").substringBefore(" ")
+            val match = NUMERIC_DATE_PARTS.matchEntire(token) ?: continue
+            val first = match.groupValues[1].toIntOrNull() ?: continue
+            val second = match.groupValues[2].toIntOrNull() ?: continue
+            if (first > 12) sawFirstOver12 = true
+            if (second > 12) sawSecondOver12 = true
+        }
+        val preferDayFirst = sawFirstOver12 && !sawSecondOver12
+
         val parsed = mutableListOf<ParsedCsvTransaction>()
         val balanceEntries = mutableListOf<Pair<String, Double>>() // (isoDate, runningBalance)
         var skipped = 0
 
         dataRows.forEachIndexed { idx, cols ->
             val rawDate = cols.getOrNull(dateIdx).orEmpty().trim()
-            val isoDate = parseDate(rawDate)
+            val isoDate = parseDate(rawDate, preferDayFirst = preferDayFirst)
             if (isoDate == null) {
                 skipped++
                 return@forEachIndexed
@@ -319,10 +353,11 @@ object CsvStatementParser {
         return if (isParenNegative) -abs(parsed) else parsed
     }
 
-    internal fun parseDate(raw: String): String? {
+    internal fun parseDate(raw: String, preferDayFirst: Boolean = false): String? {
+        val formatters = if (preferDayFirst) DATE_FORMATTERS_DMY else DATE_FORMATTERS
         val cleaned = raw.trim().substringBefore("T").substringBefore(" ")
             .takeIf { it.length >= 6 } ?: raw.trim()
-        for (formatter in DATE_FORMATTERS) {
+        for (formatter in formatters) {
             try {
                 val parsed = LocalDate.parse(cleaned, formatter)
                 if (parsed.year in 2000..2100) {
@@ -332,7 +367,7 @@ object CsvStatementParser {
         }
         // Try full string in case date had spaces (e.g. "Nov 15, 2026")
         if (cleaned != raw.trim()) {
-            for (formatter in DATE_FORMATTERS) {
+            for (formatter in formatters) {
                 try {
                     val parsed = LocalDate.parse(raw.trim(), formatter)
                     if (parsed.year in 2000..2100) {

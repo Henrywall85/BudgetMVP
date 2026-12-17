@@ -17,6 +17,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import javax.inject.Inject
 
 object NotificationCapturePrefs {
@@ -59,6 +61,7 @@ class BankNotificationListenerService : NotificationListenerService() {
     lateinit var budgetDao: BudgetDao
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val captureMutex = Mutex()
 
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
         if (sbn == null) return
@@ -86,25 +89,50 @@ class BankNotificationListenerService : NotificationListenerService() {
         val appLabel = resolveAppLabel(pkg)
 
         serviceScope.launch {
-            try {
-                if (budgetDao.hasCapturedDedupeKey(parsed.dedupeKey)) return@launch
-                budgetDao.upsertCapturedNotification(
-                    CapturedNotification(
-                        packageName = pkg,
-                        appLabel = appLabel,
-                        title = title.take(120),
-                        text = text.take(280),
-                        parsedAmount = parsed.amount,
-                        parsedMerchant = parsed.merchant,
+            captureMutex.withLock {
+                try {
+                    if (budgetDao.hasCapturedDedupeKey(parsed.dedupeKey)) return@withLock
+
+                    // Cross-app 30-minute sliding-window dedupe (catches bank push + email notice + store receipt)
+                    val recentMatch = budgetDao.findRecentMatchingCapture(
                         parsedType = parsed.type,
-                        capturedDate = parsed.date,
-                        capturedAtMillis = sbn.postTime,
-                        status = CaptureStatus.PENDING,
-                        dedupeKey = parsed.dedupeKey
+                        amount = parsed.amount,
+                        timestampMillis = sbn.postTime,
+                        windowMillis = BankNotificationParser.DEDUPE_WINDOW_MILLIS
                     )
-                )
-            } catch (_: Exception) {
-                // Never crash notification listener
+                    if (recentMatch != null) {
+                        // If the existing alert is still pending and the duplicate carries a cleaner merchant name,
+                        // upgrade the existing card in place instead of creating a second alert.
+                        if (recentMatch.status == CaptureStatus.PENDING) {
+                            val existingScore = BankNotificationParser.merchantQualityScore(recentMatch.parsedMerchant)
+                            val newScore = BankNotificationParser.merchantQualityScore(parsed.merchant)
+                            if (newScore > existingScore) {
+                                budgetDao.upsertCapturedNotification(
+                                    recentMatch.copy(parsedMerchant = parsed.merchant)
+                                )
+                            }
+                        }
+                        return@withLock
+                    }
+
+                    budgetDao.upsertCapturedNotification(
+                        CapturedNotification(
+                            packageName = pkg,
+                            appLabel = appLabel,
+                            title = title.take(120),
+                            text = text.take(280),
+                            parsedAmount = parsed.amount,
+                            parsedMerchant = parsed.merchant,
+                            parsedType = parsed.type,
+                            capturedDate = parsed.date,
+                            capturedAtMillis = sbn.postTime,
+                            status = CaptureStatus.PENDING,
+                            dedupeKey = parsed.dedupeKey
+                        )
+                    )
+                } catch (_: Exception) {
+                    // Never crash notification listener
+                }
             }
         }
     }

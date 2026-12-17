@@ -55,7 +55,8 @@ fun ReconcileTutorialSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = MaterialTheme.colorScheme.surface
+        containerColor = MaterialTheme.colorScheme.surface,
+        properties = budgetModalBottomSheetProperties()
     ) {
         Column(
             modifier = Modifier

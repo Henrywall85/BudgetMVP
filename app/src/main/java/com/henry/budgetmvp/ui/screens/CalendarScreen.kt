@@ -10,8 +10,10 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -52,6 +54,7 @@ import java.util.Locale
 sealed class CalendarEventEntry(open val dayOfMonth: Int) {
     data class BillEntry(val occurrence: BillOccurrence) : CalendarEventEntry(occurrence.dayOfMonth)
     data class PaydayEntry(
+        val id: String,
         val sourceName: String,
         val paydayNum: Int,
         val paycheckAmount: Double,
@@ -79,7 +82,7 @@ fun CalendarScreen(
     onNextMonth: () -> Unit,
     onJumpToCurrentMonth: () -> Unit = {},
     onEditItem: (EnvelopeItem) -> Unit,
-    onMarkPaid: (EnvelopeItem, Double) -> Unit,
+    onMarkPaid: (EnvelopeItem, Double, LocalDate) -> Unit,
 ) {
     var calendarViewMode by remember { mutableIntStateOf(0) } // 0: Calendar Grid, 1: Paycheck Planner
     var itemToMarkPaid by remember { mutableStateOf<EnvelopeItem?>(null) }
@@ -112,7 +115,7 @@ fun CalendarScreen(
                     tx.type == TransactionType.EXPENSE &&
                         !TransactionSource.isBalanceOnly(tx) && (
                         tx.itemId == item.id ||
-                        (tx.merchant.isNotBlank() && tx.merchant.trim().equals(item.name.trim(), ignoreCase = true))
+                        (tx.itemId.isNullOrBlank() && tx.merchant.isNotBlank() && tx.merchant.trim().equals(item.name.trim(), ignoreCase = true))
                     )
                 }
                 .sumOf { it.amount }
@@ -150,7 +153,11 @@ fun CalendarScreen(
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Black,
                     color = Color.White,
-                    letterSpacing = 0.8.sp
+                    letterSpacing = 0.8.sp,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable { onJumpToCurrentMonth() }
+                        .padding(horizontal = 8.dp, vertical = 4.dp)
                 )
                 IconButton(onClick = onNextMonth, modifier = Modifier.size(36.dp)) {
                     Icon(Lucide.ChevronRight, contentDescription = "Next Month", tint = Color.White, modifier = Modifier.size(20.dp))
@@ -295,7 +302,7 @@ fun CalendarScreen(
             val yearMonth = remember(currentDate) { YearMonth.from(currentDate) }
             val daysInMonth = yearMonth.lengthOfMonth()
             val firstDayOfWeek = yearMonth.atDay(1).dayOfWeek.value % 7
-            var selectedDay by remember { mutableStateOf<Int?>(null) }
+            var selectedDay by remember(currentDate) { mutableStateOf<Int?>(null) }
             val occurrencesByDay = remember(monthBillOccurrences) {
                 monthBillOccurrences.groupBy { it.dayOfMonth }
             }
@@ -341,6 +348,7 @@ fun CalendarScreen(
 
                         list.add(
                             CalendarEventEntry.PaydayEntry(
+                                id = "stream_${stream.id}_$dayNum",
                                 sourceName = if (matchingTx != null && matchingTx.merchant.isNotBlank()) matchingTx.merchant else stream.sourceName,
                                 paydayNum = dayNum,
                                 paycheckAmount = actualOrPlannedAmount,
@@ -358,6 +366,7 @@ fun CalendarScreen(
                         val dayNum = txDate.dayOfMonth
                         list.add(
                             CalendarEventEntry.PaydayEntry(
+                                id = "tx_${tx.id}",
                                 sourceName = if (tx.merchant.isNotBlank()) tx.merchant else "Income",
                                 paydayNum = dayNum,
                                 paycheckAmount = tx.amount,
@@ -662,7 +671,7 @@ fun CalendarScreen(
                         key = { entry ->
                             when (entry) {
                                 is CalendarEventEntry.BillEntry -> "bill_${entry.occurrence.occurrenceKey}"
-                                is CalendarEventEntry.PaydayEntry -> "payday_${entry.sourceName}_${entry.paydayNum}"
+                                is CalendarEventEntry.PaydayEntry -> "payday_${entry.id}"
                             }
                         }
                     ) { entry ->
@@ -671,7 +680,9 @@ fun CalendarScreen(
                                 val occ = entry.occurrence
                                 val item = occ.item
                                 val paid = paidByOccurrenceKey[occ.occurrenceKey] ?: 0.0
-                                val isFunded = paid > 0.001
+                                val isFunded = BillScheduleUtils.isOccurrencePaid(occ, paid)
+                                val isPartial = !isFunded && paid > 0.01
+                                val remainingDue = BillScheduleUtils.remainingAmountForOccurrence(occ, paid)
                                 val urgencyColor = getOccurrenceStatusColor(occ, paid, today, currentDate)
                                 Surface(
                                     onClick = { onEditItem(item) },
@@ -701,6 +712,7 @@ fun CalendarScreen(
                                                 Surface(
                                                     color = when {
                                                         isFunded -> MintAccent.copy(alpha = 0.16f)
+                                                        isPartial -> Color(0xFFF59E0B).copy(alpha = 0.18f)
                                                         else -> Color(0xFFF59E0B).copy(alpha = 0.16f)
                                                     },
                                                     shape = RoundedCornerShape(6.dp)
@@ -708,6 +720,7 @@ fun CalendarScreen(
                                                     Text(
                                                         text = when {
                                                             isFunded -> "PAID"
+                                                            isPartial -> "PARTIAL ($${"%,.2f".format(paid)})"
                                                             urgencyColor == CoralSoft -> "PENDING"
                                                             else -> "DUE DAY ${occ.dayOfMonth}${getOrdinalSuffix(occ.dayOfMonth)}"
                                                         },
@@ -732,7 +745,10 @@ fun CalendarScreen(
                                             )
                                             Spacer(modifier = Modifier.width(8.dp))
                                             IconButton(
-                                                onClick = { onMarkPaid(item, occ.expectedAmount) },
+                                                onClick = {
+                                                    val suggestedAmt = if (remainingDue > 0.01) remainingDue else occ.expectedAmount
+                                                    onMarkPaid(item, suggestedAmt, occ.date)
+                                                },
                                                 colors = IconButtonDefaults.filledIconButtonColors(
                                                     containerColor = if (isFunded) MintAccent.copy(alpha = 0.2f) else NavyTrack
                                                 )
@@ -839,41 +855,82 @@ fun CalendarScreen(
                 val payday: Int,
                 val incomeAmount: Double,
                 val periodStartDay: Int,
-                val periodEndDay: Int
+                val periodEndDay: Int,
+                val streamIds: Set<String> = emptySet(),
+                val isPrePaycheck: Boolean = false
             )
 
-            val paycheckBuckets = remember(streams, currentDate) {
-                val events = mutableListOf<Triple<String, Int, Double>>()
+            data class RawPaydayEvent(
+                val streamId: String,
+                val sourceName: String,
+                val day: Int,
+                val amount: Double
+            )
+
+            val paycheckBuckets = remember(streams, currentDate, monthBillOccurrences) {
+                val events = mutableListOf<RawPaydayEvent>()
                 streams.forEach { stream ->
                     // Irregular / contractor streams have no fixed paydays, so skip fabricating a fake Day 1 paycheck
                     if (stream.payScheduleType == "IRREGULAR") return@forEach
                     val days = calculatePayDaysForMonth(stream.payScheduleType, stream.anchorDate, stream.payDays, currentYearMonth)
                     if (days.isEmpty()) {
-                        events.add(Triple(stream.sourceName, 1, stream.monthlyAmount))
+                        events.add(RawPaydayEvent(stream.id, stream.sourceName, 1, stream.monthlyAmount))
                     } else {
                         val perDay = stream.monthlyAmount
-                        days.forEach { d -> events.add(Triple(stream.sourceName, d, perDay)) }
+                        days.forEach { d -> events.add(RawPaydayEvent(stream.id, stream.sourceName, d, perDay)) }
                     }
                 }
-                val sortedEvents = events.sortedBy { it.second }
+                // Group same-day paychecks into a single combined bucket so dual paydays never double-assign bills
+                val groupedByDay = events
+                    .groupBy { it.day }
+                    .toSortedMap()
+                    .entries
+                    .toList()
                 val totalDays = currentYearMonth.lengthOfMonth()
+                val result = mutableListOf<PaycheckBucket>()
 
-                sortedEvents.mapIndexed { idx, (source, day, amount) ->
+                val firstPayday = groupedByDay.firstOrNull()?.key
+                if (firstPayday != null && firstPayday > 1) {
+                    val hasEarlyBills = monthBillOccurrences.any { it.dayOfMonth in 1 until firstPayday }
+                    if (hasEarlyBills) {
+                        result.add(
+                            PaycheckBucket(
+                                index = 0,
+                                sourceName = "Early Month (Before Day $firstPayday)",
+                                payday = 1,
+                                incomeAmount = 0.0,
+                                periodStartDay = 1,
+                                periodEndDay = firstPayday - 1,
+                                streamIds = emptySet(),
+                                isPrePaycheck = true
+                            )
+                        )
+                    }
+                }
+
+                groupedByDay.forEachIndexed { idx, (day, dayEvents) ->
                     val start = day
-                    val end = if (idx == sortedEvents.lastIndex) totalDays else sortedEvents[idx + 1].second - 1
-                    PaycheckBucket(
-                        index = idx + 1,
-                        sourceName = source,
-                        payday = day,
-                        incomeAmount = amount,
-                        periodStartDay = start,
-                        periodEndDay = end.coerceAtLeast(start)
+                    val end = if (idx == groupedByDay.lastIndex) totalDays else groupedByDay[idx + 1].key - 1
+                    val combinedName = dayEvents.map { it.sourceName }.distinct().joinToString(" + ")
+                    result.add(
+                        PaycheckBucket(
+                            index = idx + 1,
+                            sourceName = combinedName,
+                            payday = day,
+                            incomeAmount = dayEvents.sumOf { it.amount },
+                            periodStartDay = start,
+                            periodEndDay = end.coerceAtLeast(start),
+                            streamIds = dayEvents.map { it.streamId }.toSet(),
+                            isPrePaycheck = false
+                        )
                     )
                 }
+                result
             }
 
-            var selectedBucketIndex by remember { mutableStateOf(0) }
-            val activeBucket = paycheckBuckets.getOrNull(selectedBucketIndex) ?: paycheckBuckets.firstOrNull()
+            var selectedBucketIndex by remember(currentDate) { mutableIntStateOf(0) }
+            val clampedBucketIndex = selectedBucketIndex.coerceIn(0, (paycheckBuckets.size - 1).coerceAtLeast(0))
+            val activeBucket = paycheckBuckets.getOrNull(clampedBucketIndex) ?: paycheckBuckets.firstOrNull()
 
             if (paycheckBuckets.isEmpty()) {
                 Box(modifier = Modifier.fillMaxSize().padding(top = 40.dp), contentAlignment = Alignment.Center) {
@@ -885,35 +942,61 @@ fun CalendarScreen(
                     )
                 }
             } else if (activeBucket != null) {
-                val assignedBills = remember(monthBillOccurrences, activeBucket) {
-                    monthBillOccurrences.filter { occ ->
-                        occ.dayOfMonth in activeBucket.periodStartDay..activeBucket.periodEndDay
-                    }.sortedBy { it.dayOfMonth }
-                }
                 val hasSyncedBank = bankBalanceSummary != null &&
                     (bankBalanceSummary.hasEverReconciled || bankBalanceSummary.hasStartingBalance)
                 val syncedWorkingBalance = bankBalanceSummary?.workingBalance ?: 0.0
 
-                // Detect if this paycheck was already logged/imported so we don't double-count it on top of workingBalance
-                val isPaycheckAlreadyReceived = remember(filteredTransactions, activeBucket) {
-                    filteredTransactions.any { tx ->
+                fun isBucketPaycheckReceived(bucket: PaycheckBucket): Boolean {
+                    if (bucket.isPrePaycheck || bucket.incomeAmount <= 0.0) return true
+                    return filteredTransactions.any { tx ->
                         tx.type == TransactionType.INCOME &&
                             !TransactionSource.isBalanceOnly(tx) &&
+                            (tx.incomeStreamId in bucket.streamIds ||
+                                (tx.incomeStreamId.isNullOrBlank() && tx.amount >= bucket.incomeAmount * 0.5)) &&
                             try {
-                                val txDay = LocalDate.parse(tx.date).dayOfMonth
-                                kotlin.math.abs(txDay - activeBucket.payday) <= 3
+                                val txDay = LocalDate.parse(tx.date.take(10)).dayOfMonth
+                                kotlin.math.abs(txDay - bucket.payday) <= 3
                             } catch (_: Exception) {
                                 false
                             }
                     }
                 }
 
-                // Per-occurrence unpaid cost: if this specific occurrence already has a matching payment
-                // (or >= 45% paid for variable/split bills), remaining unpaid cost for this period is $0.
                 fun remainingCostForOccurrence(occ: BillOccurrence): Double {
                     val paid = paidByOccurrenceKey[occ.occurrenceKey] ?: 0.0
-                    val isPeriodPaid = occ.expectedAmount > 0.0 && paid >= occ.expectedAmount * 0.45
-                    return if (isPeriodPaid) 0.0 else (occ.expectedAmount - paid).coerceAtLeast(0.0)
+                    return BillScheduleUtils.remainingAmountForOccurrence(occ, paid)
+                }
+
+                // Chain projected starting cash sequentially across buckets so Paycheck #2+ carries forward
+                // earlier buckets' unpaid bills and upcoming paychecks instead of resetting to raw balance.
+                val bucketStartingCashMap = remember(paycheckBuckets, monthBillOccurrences, paidByOccurrenceKey, hasSyncedBank, syncedWorkingBalance, checkingBuffer, filteredTransactions) {
+                    val starts = mutableMapOf<Int, Double>()
+                    var carry = if (hasSyncedBank) syncedWorkingBalance else checkingBuffer
+                    paycheckBuckets.forEachIndexed { idx, bucket ->
+                        val inflow = if (bucket.isPrePaycheck) {
+                            0.0
+                        } else if (hasSyncedBank && isBucketPaycheckReceived(bucket)) {
+                            0.0
+                        } else {
+                            bucket.incomeAmount
+                        }
+                        val bucketStart = carry + inflow
+                        starts[idx] = bucketStart
+                        val bucketBills = monthBillOccurrences.filter { it.dayOfMonth in bucket.periodStartDay..bucket.periodEndDay }
+                        val bucketDeduct = if (hasSyncedBank) {
+                            bucketBills.sumOf { remainingCostForOccurrence(it) }
+                        } else {
+                            bucketBills.sumOf { it.expectedAmount }
+                        }
+                        carry = bucketStart - bucketDeduct
+                    }
+                    starts
+                }
+
+                val assignedBills = remember(monthBillOccurrences, activeBucket) {
+                    monthBillOccurrences.filter { occ ->
+                        occ.dayOfMonth in activeBucket.periodStartDay..activeBucket.periodEndDay
+                    }.sortedBy { it.dayOfMonth }
                 }
 
                 val totalAssignedBills = assignedBills.sumOf { it.expectedAmount }
@@ -921,11 +1004,8 @@ fun CalendarScreen(
                     remainingCostForOccurrence(occ)
                 }
 
-                val startingCash = if (hasSyncedBank) {
-                    syncedWorkingBalance + (if (isPaycheckAlreadyReceived) 0.0 else activeBucket.incomeAmount)
-                } else {
-                    checkingBuffer + activeBucket.incomeAmount
-                }
+                val startingCash = bucketStartingCashMap[clampedBucketIndex]
+                    ?: if (hasSyncedBank) syncedWorkingBalance else checkingBuffer
 
                 val periodBillsToDeduct = if (hasSyncedBank) totalRemainingUnpaidBills else totalAssignedBills
                 val periodNetCashFlow = activeBucket.incomeAmount - totalAssignedBills
@@ -960,7 +1040,7 @@ fun CalendarScreen(
                 LazyColumn(
                     modifier = Modifier.fillMaxSize(),
                     verticalArrangement = Arrangement.spacedBy(14.dp),
-                    contentPadding = PaddingValues(top = 4.dp, bottom = 112.dp)
+                    contentPadding = PaddingValues(top = 4.dp, bottom = 120.dp)
                 ) {
                     // Synced Bank Balance + Checking Buffer Side-by-Side Pills
                     item {
@@ -1114,12 +1194,17 @@ fun CalendarScreen(
                         ) {
                             items(paycheckBuckets.size) { idx ->
                                 val bucket = paycheckBuckets[idx]
-                                val isSelected = idx == selectedBucketIndex
+                                val isSelected = idx == clampedBucketIndex
+                                val chipLabel = if (bucket.isPrePaycheck) {
+                                    "Days 1–${bucket.periodEndDay} (Early Bills)"
+                                } else {
+                                    "Paycheck ${bucket.index} • Day ${bucket.payday} ($${"%,.0f".format(bucket.incomeAmount)})"
+                                }
                                 FilterChip(
                                     selected = isSelected,
                                     onClick = { selectedBucketIndex = idx },
                                     leadingIcon = { Icon(Lucide.HandCoins, null, modifier = Modifier.size(16.dp), tint = if (isSelected) MintAccent else MaterialTheme.colorScheme.onSurfaceVariant) },
-                                    label = { Text("Paycheck ${bucket.index} • Day ${bucket.payday} ($${"%,.0f".format(bucket.incomeAmount)})", fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal) },
+                                    label = { Text(chipLabel, fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal) },
                                     colors = FilterChipDefaults.filterChipColors(
                                         selectedContainerColor = NavyCardSurface,
                                         selectedLabelColor = Color.White
@@ -1157,7 +1242,12 @@ fun CalendarScreen(
                             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                                     Column(modifier = Modifier.weight(1f)) {
-                                        Text("${activeBucket.sourceName} (Paycheck ${activeBucket.index})", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = Color.White)
+                                        val bucketHeading = if (activeBucket.isPrePaycheck) {
+                                            activeBucket.sourceName
+                                        } else {
+                                            "${activeBucket.sourceName} (Paycheck ${activeBucket.index})"
+                                        }
+                                        Text(bucketHeading, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = Color.White)
                                         val startLocalDate = currentYearMonth.atDay(activeBucket.periodStartDay.coerceIn(1, currentYearMonth.lengthOfMonth()))
                                         val endLocalDate = currentYearMonth.atDay(activeBucket.periodEndDay.coerceIn(1, currentYearMonth.lengthOfMonth()))
                                         val dateRangeText = "${startLocalDate.format(DateTimeFormatter.ofPattern("MMM d"))} – ${endLocalDate.format(DateTimeFormatter.ofPattern("MMM d"))}"
@@ -1208,13 +1298,18 @@ fun CalendarScreen(
                     } else {
                         if (billsBeforeToday.isNotEmpty()) {
                             items(billsBeforeToday, key = { "past_${it.occurrenceKey}" }) { occ ->
+                                val occPaid = paidByOccurrenceKey[occ.occurrenceKey] ?: 0.0
+                                val occRemaining = BillScheduleUtils.remainingAmountForOccurrence(occ, occPaid)
                                 PaycheckBillRow(
                                     occurrence = occ,
-                                    paid = paidByOccurrenceKey[occ.occurrenceKey] ?: 0.0,
+                                    paid = occPaid,
                                     runningBalance = runningBalances[occ.occurrenceKey] ?: 0.0,
                                     checkingBuffer = checkingBuffer,
                                     onEditItem = { onEditItem(occ.item) },
-                                    onMarkPaid = { onMarkPaid(occ.item, occ.expectedAmount) }
+                                    onMarkPaid = {
+                                        val amt = if (occRemaining > 0.01) occRemaining else occ.expectedAmount
+                                        onMarkPaid(occ.item, amt, occ.date)
+                                    }
                                 )
                             }
                         }
@@ -1256,13 +1351,18 @@ fun CalendarScreen(
                         }
 
                         items(billsTodayAndAfter, key = { "upcoming_${it.occurrenceKey}" }) { occ ->
+                            val occPaid = paidByOccurrenceKey[occ.occurrenceKey] ?: 0.0
+                            val occRemaining = BillScheduleUtils.remainingAmountForOccurrence(occ, occPaid)
                             PaycheckBillRow(
                                 occurrence = occ,
-                                paid = paidByOccurrenceKey[occ.occurrenceKey] ?: 0.0,
+                                paid = occPaid,
                                 runningBalance = runningBalances[occ.occurrenceKey] ?: 0.0,
                                 checkingBuffer = checkingBuffer,
                                 onEditItem = { onEditItem(occ.item) },
-                                onMarkPaid = { onMarkPaid(occ.item, occ.expectedAmount) }
+                                onMarkPaid = {
+                                    val amt = if (occRemaining > 0.01) occRemaining else occ.expectedAmount
+                                    onMarkPaid(occ.item, amt, occ.date)
+                                }
                             )
                         }
                     }
@@ -1335,7 +1435,8 @@ fun CalendarScreen(
                 Button(
                     onClick = {
                         if (parsedAmount > 0) {
-                            onMarkPaid(markItem, parsedAmount)
+                            val fallbackDay = (markItem.dueDay ?: currentDate.dayOfMonth).coerceIn(1, currentDate.lengthOfMonth())
+                            onMarkPaid(markItem, parsedAmount, currentDate.withDayOfMonth(fallbackDay))
                             itemToMarkPaid = null
                         }
                     },
@@ -1378,8 +1479,8 @@ private fun getOccurrenceStatusColor(
     today: LocalDate,
     currentDate: LocalDate
 ): Color {
-    val isFunded = paid > 0.001
-    if (isFunded) return MintAccent
+    if (BillScheduleUtils.isOccurrencePaid(occurrence, paid)) return MintAccent
+    if (paid > 0.01) return Color(0xFFFBBF24)
     val isCurrentMonth = today.year == currentDate.year && today.month == currentDate.month
     if (!isCurrentMonth) {
         return if (currentDate.isBefore(today.withDayOfMonth(1))) CoralSoft else NavyTextMuted
@@ -1556,7 +1657,8 @@ private fun PaycheckBillRow(
     onMarkPaid: () -> Unit
 ) {
     val item = occurrence.item
-    val isFunded = paid > 0.001
+    val isFunded = BillScheduleUtils.isOccurrencePaid(occurrence, paid)
+    val isPartial = !isFunded && paid > 0.01
     val dipsBelowBuffer = checkingBuffer > 0.0 && runningBalance < checkingBuffer - 0.001
     val isNegative = runningBalance < -0.001
     val balanceColor = when {
@@ -1605,12 +1707,20 @@ private fun PaycheckBillRow(
                         color = Color.White
                     )
                     Text(
-                        text = if (isFunded) "✓ Paid ($${"%,.2f".format(paid)})" else "$${"%,.2f".format(paid)} of $${"%,.2f".format(occurrence.expectedAmount)}",
+                        text = when {
+                            isFunded -> "✓ Paid ($${"%,.2f".format(paid)})"
+                            isPartial -> "Partial: $${"%,.2f".format(paid)} of $${"%,.2f".format(occurrence.expectedAmount)}"
+                            else -> "$${"%,.2f".format(paid)} of $${"%,.2f".format(occurrence.expectedAmount)}"
+                        },
                         style = MaterialTheme.typography.labelSmall,
-                        color = if (isFunded) MintAccent else NavyTextMuted
+                        color = when {
+                            isFunded -> MintAccent
+                            isPartial -> Color(0xFFFBBF24)
+                            else -> NavyTextMuted
+                        }
                     )
                     Text(
-                        text = "Bal after bill: $${"%,.2f".format(runningBalance)}",
+                        text = "Bal after bill: ${com.henry.budgetmvp.util.formatSignedCurrency(runningBalance)}",
                         style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.SemiBold,
                         color = balanceColor
@@ -1654,13 +1764,16 @@ private fun EditBufferSheet(
         sheetState = sheetState,
         dragHandle = null,
         containerColor = MaterialTheme.colorScheme.background,
-        contentWindowInsets = { WindowInsets(0) }
+        contentWindowInsets = { WindowInsets(0) },
+        properties = budgetModalBottomSheetProperties()
     ) {
         CompositionLocalProvider(androidx.compose.ui.platform.LocalLayoutDirection provides androidx.compose.ui.unit.LayoutDirection.Ltr) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
                     .padding(horizontal = 20.dp, vertical = 16.dp)
+                    .navigationBarsPadding()
                     .imePadding(),
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {

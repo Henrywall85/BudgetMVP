@@ -107,8 +107,10 @@ fun SettingsScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 112.dp)
-                .verticalScroll(rememberScrollState()),
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 16.dp)
+                .navigationBarsPadding()
+                .padding(bottom = 104.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
             // --- APPEARANCE / THEME SECTION ---
@@ -325,6 +327,8 @@ fun SettingsScreen(
                     }
 
                     if (payeeRules.isNotEmpty()) {
+                        var showAllPayeeRules by remember { mutableStateOf(false) }
+                        val displayedRules = if (showAllPayeeRules) payeeRules else payeeRules.take(15)
                         HorizontalDivider(color = NavyCardBorder)
                         Text(
                             text = "SAVED PAYEE RULES (${payeeRules.size})",
@@ -333,7 +337,7 @@ fun SettingsScreen(
                             color = MintAccent
                         )
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            payeeRules.take(15).forEach { rule ->
+                            displayedRules.forEach { rule ->
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -354,15 +358,27 @@ fun SettingsScreen(
                                     }
                                     IconButton(
                                         onClick = { onDeletePayeeRule(rule) },
-                                        modifier = Modifier.size(28.dp)
+                                        modifier = Modifier.size(36.dp)
                                     ) {
                                         Icon(
                                             imageVector = Lucide.Trash2,
                                             contentDescription = "Delete Rule",
                                             tint = CoralSoft,
-                                            modifier = Modifier.size(15.dp)
+                                            modifier = Modifier.size(16.dp)
                                         )
                                     }
+                                }
+                            }
+                            if (payeeRules.size > 15) {
+                                TextButton(
+                                    onClick = { showAllPayeeRules = !showAllPayeeRules },
+                                    modifier = Modifier.align(Alignment.CenterHorizontally)
+                                ) {
+                                    Text(
+                                        text = if (showAllPayeeRules) "Show Fewer Rules" else "Show All ${payeeRules.size} Rules",
+                                        color = MintAccent,
+                                        fontWeight = FontWeight.Bold
+                                    )
                                 }
                             }
                         }

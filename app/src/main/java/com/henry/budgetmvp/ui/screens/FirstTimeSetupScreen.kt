@@ -95,6 +95,7 @@ fun FirstTimeSetupPopup(
 
     var currentStep by remember { mutableStateOf(OnboardingPopupStep.WELCOME) }
     var isScanning by remember { mutableStateOf(false) }
+
     var scanError by remember { mutableStateOf<String?>(null) }
     var showExportHelp by remember { mutableStateOf(false) }
     var scanPlan by remember { mutableStateOf<FirstTimeBudgetPlan?>(null) }
@@ -102,6 +103,7 @@ fun FirstTimeSetupPopup(
     // Current income draft (Pop-Ups 2 -> 3 -> 4)
     var incomeSourceName by remember { mutableStateOf("") }
     var incomeAmountText by remember { mutableStateOf("") }
+    var includeCurrentDraftIncome by remember { mutableStateOf(false) }
     val selectedPayDays = remember { mutableStateListOf<Int>() }
     val savedExtraIncomes = remember { mutableStateListOf<DetectedIncomeStream>() }
 
@@ -119,23 +121,41 @@ fun FirstTimeSetupPopup(
     var editingVariable by remember { mutableStateOf<SuggestedVariableEnvelope?>(null) }
 
     val parsedAmount = incomeAmountText.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
+    val isBlankOrZeroAmount = parsedAmount <= 0.0
     val resolvedIncomeName = incomeSourceName.trim().ifBlank { "Paycheck" }
+
+    androidx.activity.compose.BackHandler(enabled = currentStep != OnboardingPopupStep.WELCOME) {
+        currentStep = when {
+            currentStep == OnboardingPopupStep.CSV_SCAN && isBlankOrZeroAmount -> OnboardingPopupStep.INCOME_AMOUNT
+            currentStep == OnboardingPopupStep.INCOME_NAME && savedExtraIncomes.isNotEmpty() -> OnboardingPopupStep.CSV_SCAN
+            else -> OnboardingPopupStep.entries[(currentStep.ordinal - 1).coerceAtLeast(0)]
+        }
+    }
 
     val currentDraftIncome: DetectedIncomeStream? = remember(
         resolvedIncomeName,
         parsedAmount,
+        includeCurrentDraftIncome,
         selectedPayDays.toList(),
         targetYearMonth
     ) {
-        if (parsedAmount > 0.0) {
-            FirstTimeBudgetAnalyzer.buildIncomeFromSelectedDays(
+        when {
+            parsedAmount > 0.0 -> FirstTimeBudgetAnalyzer.buildIncomeFromSelectedDays(
                 sourceName = resolvedIncomeName,
                 perPaymentAmount = parsedAmount,
                 selectedDays = selectedPayDays.toSet(),
                 targetYearMonth = targetYearMonth,
                 key = "onboarding_primary_income"
             )
-        } else null
+            includeCurrentDraftIncome -> FirstTimeBudgetAnalyzer.buildIncomeFromSelectedDays(
+                sourceName = resolvedIncomeName,
+                perPaymentAmount = 0.0,
+                selectedDays = emptySet(),
+                targetYearMonth = targetYearMonth,
+                key = "onboarding_primary_income"
+            )
+            else -> null
+        }
     }
 
     val allConfirmedIncomes: List<DetectedIncomeStream> = remember(
@@ -390,12 +410,16 @@ fun FirstTimeSetupPopup(
                                     onSourceNameChange = { incomeSourceName = it },
                                     onBack = {
                                         if (savedExtraIncomes.isNotEmpty()) {
+                                            includeCurrentDraftIncome = false
                                             currentStep = OnboardingPopupStep.CSV_SCAN
                                         } else {
                                             currentStep = OnboardingPopupStep.WELCOME
                                         }
                                     },
-                                    onNext = { currentStep = OnboardingPopupStep.INCOME_AMOUNT }
+                                    onNext = {
+                                        includeCurrentDraftIncome = true
+                                        currentStep = OnboardingPopupStep.INCOME_AMOUNT
+                                    }
                                 )
                             }
 
@@ -409,9 +433,18 @@ fun FirstTimeSetupPopup(
                                             incomeAmountText = filtered
                                         }
                                     },
-                                    canProceed = parsedAmount > 0.0,
+                                    canProceed = true,
                                     onBack = { currentStep = OnboardingPopupStep.INCOME_NAME },
-                                    onNext = { currentStep = OnboardingPopupStep.INCOME_DAYS }
+                                    onNext = {
+                                        includeCurrentDraftIncome = true
+                                        if (parsedAmount > 0.0) {
+                                            currentStep = OnboardingPopupStep.INCOME_DAYS
+                                        } else {
+                                            // Contractor / variable income: skip payday calendar straight to Step 5
+                                            selectedPayDays.clear()
+                                            currentStep = OnboardingPopupStep.CSV_SCAN
+                                        }
+                                    }
                                 )
                             }
 
@@ -437,6 +470,7 @@ fun FirstTimeSetupPopup(
                                             )
                                             incomeSourceName = ""
                                             incomeAmountText = ""
+                                            includeCurrentDraftIncome = false
                                             selectedPayDays.clear()
                                             currentStep = OnboardingPopupStep.INCOME_NAME
                                         }
@@ -453,8 +487,27 @@ fun FirstTimeSetupPopup(
                                     isScanning = isScanning,
                                     scanError = scanError,
                                     showExportHelp = showExportHelp,
+                                    skippedPaydays = isBlankOrZeroAmount,
                                     onToggleExportHelp = { showExportHelp = !showExportHelp },
-                                    onBack = { currentStep = OnboardingPopupStep.INCOME_DAYS },
+                                    onAddAnotherIncome = {
+                                        currentDraftIncome?.let { draft ->
+                                            savedExtraIncomes.add(
+                                                draft.copy(key = "onboarding_extra_${UUID.randomUUID()}")
+                                            )
+                                        }
+                                        incomeSourceName = ""
+                                        incomeAmountText = ""
+                                        includeCurrentDraftIncome = false
+                                        selectedPayDays.clear()
+                                        currentStep = OnboardingPopupStep.INCOME_NAME
+                                    },
+                                    onBack = {
+                                        currentStep = if (isBlankOrZeroAmount) {
+                                            OnboardingPopupStep.INCOME_AMOUNT
+                                        } else {
+                                            OnboardingPopupStep.INCOME_DAYS
+                                        }
+                                    },
                                     onPickFiles = {
                                         multiFilePicker.launch(
                                             arrayOf(
@@ -717,6 +770,8 @@ private fun PopupIncomeAmountBody(
     onBack: () -> Unit,
     onNext: () -> Unit
 ) {
+    val isBlankAmount = amountText.isBlank() || (amountText.toDoubleOrNull() ?: 0.0) <= 0.0
+
     Column(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(14.dp)
@@ -729,7 +784,7 @@ private fun PopupIncomeAmountBody(
         )
 
         Text(
-            text = "Enter your typical take-home payment for \"$incomeLabel\". Next, you'll tap the day(s) of the month you receive it.",
+            text = "Enter your typical take-home payment for \"$incomeLabel\" — or leave it blank if you're a contractor or paid on varying days so you can log payments as they arrive.",
             style = MaterialTheme.typography.bodySmall,
             color = NavyTextMuted,
             lineHeight = 18.sp
@@ -738,8 +793,8 @@ private fun PopupIncomeAmountBody(
         OutlinedTextField(
             value = amountText,
             onValueChange = onAmountChange,
-            label = { Text("Amount Per Payment") },
-            placeholder = { Text("0.00") },
+            label = { Text("Amount Per Payment (Optional)") },
+            placeholder = { Text("Leave blank for variable / contractor") },
             prefix = {
                 Text(
                     text = "$ ",
@@ -759,9 +814,32 @@ private fun PopupIncomeAmountBody(
             modifier = Modifier.fillMaxWidth()
         )
 
+        if (isBlankAmount) {
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(12.dp),
+                color = MintAccent.copy(alpha = 0.12f),
+                border = BorderStroke(1.dp, MintAccent.copy(alpha = 0.35f))
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(Lucide.Briefcase, null, tint = MintAccent, modifier = Modifier.size(16.dp))
+                    Text(
+                        text = "\"$incomeLabel\" will be saved as an Irregular / Contractor source (no fixed paydays) so you can log any payment under it anytime.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color.White,
+                        lineHeight = 16.sp
+                    )
+                }
+            }
+        }
+
         PopupNavButtons(
             onBack = onBack,
-            nextLabel = "Next",
+            nextLabel = if (isBlankAmount) "Continue Without Amount" else "Next",
             nextEnabled = canProceed,
             onNext = onNext
         )
@@ -964,7 +1042,9 @@ private fun PopupCsvScanBody(
     isScanning: Boolean,
     scanError: String?,
     showExportHelp: Boolean,
+    skippedPaydays: Boolean = false,
     onToggleExportHelp: () -> Unit,
+    onAddAnotherIncome: () -> Unit = {},
     onBack: () -> Unit,
     onPickFiles: () -> Unit,
     onFinishWithIncomeOnly: () -> Unit
@@ -999,11 +1079,23 @@ private fun PopupCsvScanBody(
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            text = "${confirmedIncomes.last().scheduleLabel} • \$${"%,.2f".format(totalMonthlyIncome)}/mo",
+                            text = if (totalMonthlyIncome <= 0.0) {
+                                confirmedIncomes.last().scheduleLabel
+                            } else {
+                                "${confirmedIncomes.last().scheduleLabel} • \$${"%,.2f".format(totalMonthlyIncome)}/mo"
+                            },
                             style = MaterialTheme.typography.labelSmall,
                             color = MintAccent,
                             fontWeight = FontWeight.SemiBold
                         )
+                    }
+                    TextButton(
+                        onClick = onAddAnotherIncome,
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
+                    ) {
+                        Icon(Lucide.Plus, null, tint = MintAccent, modifier = Modifier.size(13.dp))
+                        Spacer(modifier = Modifier.width(2.dp))
+                        Text("Add", style = MaterialTheme.typography.labelSmall, color = MintAccent, fontWeight = FontWeight.Bold)
                     }
                 }
             }
@@ -1125,7 +1217,11 @@ private fun PopupCsvScanBody(
         ) {
             Icon(Lucide.ArrowLeft, null, tint = NavyTextMuted, modifier = Modifier.size(14.dp))
             Spacer(modifier = Modifier.width(4.dp))
-            Text("Back to Paydays", color = NavyTextMuted, fontWeight = FontWeight.SemiBold)
+            Text(
+                text = if (skippedPaydays) "Back to Amount" else "Back to Paydays",
+                color = NavyTextMuted,
+                fontWeight = FontWeight.SemiBold
+            )
         }
     }
 }

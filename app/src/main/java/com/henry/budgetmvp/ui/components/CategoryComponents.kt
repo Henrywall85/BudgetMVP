@@ -65,6 +65,7 @@ fun CategoryHeader(
     isExpanded: Boolean,
     plannedAmount: Double = 0.0,
     spentAmount: Double = 0.0,
+    rolloverStartingBalance: Double = 0.0,
     viewMode: Int = 0,
     onToggleExpand: () -> Unit,
     onEditCategory: () -> Unit
@@ -76,9 +77,10 @@ fun CategoryHeader(
     val (headerValue, headerLabel, headerColor) = when (viewMode) {
         1 -> Triple("$${"%,.0f".format(spentAmount)}", "spent", NavyTextMuted)
         2 -> {
-            val rem = plannedAmount - spentAmount
+            val rem = rolloverStartingBalance + plannedAmount - spentAmount
             val color = if (rem < -0.001) CoralSoft else MintAccent
-            Triple("$${"%,.0f".format(rem)}", "remaining", color)
+            val formatted = if (rem < -0.5) "-$${"%,.0f".format(kotlin.math.abs(rem))}" else "$${"%,.0f".format(kotlin.math.abs(rem))}"
+            Triple(formatted, "remaining", color)
         }
         else -> Triple("$${"%,.0f".format(plannedAmount)}", "planned", NavyTextMuted)
     }
@@ -257,7 +259,8 @@ fun EnvelopeItemRow(
                         fontWeight = FontWeight.Medium,
                         color = Color.White,
                         maxLines = 1,
-                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
                     )
 
                     Spacer(modifier = Modifier.width(8.dp))
@@ -528,7 +531,8 @@ fun DueDateSheet(
         sheetState = sheetState,
         dragHandle = null,
         containerColor = MaterialTheme.colorScheme.background,
-        contentWindowInsets = { WindowInsets(0) }
+        contentWindowInsets = { WindowInsets(0) },
+        properties = budgetModalBottomSheetProperties()
     ) {
         CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
             Column(
@@ -536,6 +540,7 @@ fun DueDateSheet(
                     .fillMaxWidth()
                     .verticalScroll(rememberScrollState())
                     .navigationBarsPadding()
+                    .imePadding()
                     .padding(horizontal = 20.dp, vertical = 16.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
@@ -877,6 +882,7 @@ fun DueDateSheet(
                     TextButton(onClick = { showCalendarPicker = false }) { Text("Cancel") }
                 }
             ) {
+                KeepWhiteStatusBarIcons()
                 DatePicker(state = datePickerState)
             }
         }
@@ -914,7 +920,8 @@ fun FundSettingsSheet(
         sheetState = sheetState,
         dragHandle = null,
         containerColor = MaterialTheme.colorScheme.background,
-        contentWindowInsets = { WindowInsets(0) }
+        contentWindowInsets = { WindowInsets(0) },
+        properties = budgetModalBottomSheetProperties()
     ) {
         CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
             Column(
@@ -922,6 +929,7 @@ fun FundSettingsSheet(
                     .fillMaxWidth()
                     .verticalScroll(rememberScrollState())
                     .padding(horizontal = 20.dp, vertical = 16.dp)
+                    .navigationBarsPadding()
                     .imePadding(),
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
@@ -1029,10 +1037,10 @@ fun FundSettingsSheet(
                             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                                 Text("Projected Fund Balance", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, color = Color(0xFF0D9488))
                                 Text(
-                                    "$${"%,.2f".format(previewBalance)}",
+                                    com.henry.budgetmvp.util.formatSignedCurrency(previewBalance),
                                     style = MaterialTheme.typography.titleMedium,
                                     fontWeight = FontWeight.Black,
-                                    color = if (previewBalance < 0) Color(0xFFDC2626) else Color(0xFF0D9488)
+                                    color = if (previewBalance < -0.005) Color(0xFFDC2626) else Color(0xFF0D9488)
                                 )
                             }
                             Text(
@@ -1097,7 +1105,8 @@ fun SelectFavoritesSheet(
         sheetState = sheetState,
         dragHandle = null,
         containerColor = MaterialTheme.colorScheme.background,
-        contentWindowInsets = { WindowInsets(0) }
+        contentWindowInsets = { WindowInsets(0) },
+        properties = budgetModalBottomSheetProperties()
     ) {
         CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
             Column(
@@ -1105,6 +1114,7 @@ fun SelectFavoritesSheet(
                     .fillMaxWidth()
                     .fillMaxHeight(0.8f)
                     .padding(horizontal = 20.dp, vertical = 16.dp)
+                    .navigationBarsPadding()
             ) {
                 Box(
                     modifier = Modifier
@@ -1295,17 +1305,10 @@ fun ItemDetailSheet(
         sheetState = sheetState,
         dragHandle = null,
         containerColor = MaterialTheme.colorScheme.background,
-        contentWindowInsets = { WindowInsets(0) }
+        contentWindowInsets = { WindowInsets(0) },
+        properties = budgetModalBottomSheetProperties()
     ) {
-        val view = LocalView.current
-        SideEffect {
-            val window = (view.context as? Activity)?.window
-            val dialogWindow = (view.parent as? DialogWindowProvider)?.window
-            val targetWindow = dialogWindow ?: window
-            targetWindow?.let { win ->
-                WindowCompat.getInsetsController(win, view).isAppearanceLightStatusBars = false
-            }
-        }
+        KeepWhiteStatusBarIcons()
 
         CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
             Box(modifier = Modifier.fillMaxSize().imePadding()) {
@@ -2166,7 +2169,7 @@ fun ItemDetailSheet(
                                     color = if (projectedUnassigned < -0.001) Color(0xFFDC2626) else Color(0xFF94A3B8)
                                 )
                                 Text(
-                                    text = "$${"%,.2f".format(projectedUnassigned)}",
+                                    text = com.henry.budgetmvp.util.formatSignedCurrency(projectedUnassigned),
                                     style = MaterialTheme.typography.titleMedium,
                                     fontWeight = FontWeight.Black,
                                     color = if (projectedUnassigned < -0.001) Color(0xFFDC2626) else Color(0xFF059669)
@@ -2290,11 +2293,18 @@ fun CategoryEntrySheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        contentWindowInsets = { WindowInsets(0) }
+        contentWindowInsets = { WindowInsets(0) },
+        properties = budgetModalBottomSheetProperties()
     ) {
         CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
             Column(
-                modifier = Modifier.padding(16.dp).padding(bottom = 32.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(16.dp)
+                    .navigationBarsPadding()
+                    .imePadding()
+                    .padding(bottom = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
                 Text(
@@ -2321,9 +2331,16 @@ fun CategoryEntrySheet(
                 Button(
                     onClick = { onConfirm(name.trim()) },
                     enabled = name.isNotBlank() && !isDuplicateName,
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MintAccent,
+                        contentColor = MintOnAccent
+                    )
                 ) {
-                    Text(if (targetCategory != null) "Update Category" else "Save Category")
+                    Text(
+                        text = if (targetCategory != null) "Update Category" else "Save Category",
+                        fontWeight = FontWeight.Bold
+                    )
                 }
 
                 if (targetCategory != null) {
@@ -2368,7 +2385,7 @@ fun EnvelopeItemEntrySheet(
         mutableStateOf(
             try {
                 when {
-                    !targetItem?.billAnchorDate.isNullOrBlank() -> LocalDate.parse(targetItem!!.billAnchorDate.take(10))
+                    targetItem != null && targetItem.billAnchorDate.isNotBlank() -> LocalDate.parse(targetItem.billAnchorDate.take(10))
                     targetItem?.dueDay != null -> currentDate.withDayOfMonth(targetItem.dueDay.coerceIn(1, currentDate.lengthOfMonth()))
                     else -> currentDate
                 }
@@ -2443,11 +2460,18 @@ fun EnvelopeItemEntrySheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        contentWindowInsets = { WindowInsets(0) }
+        contentWindowInsets = { WindowInsets(0) },
+        properties = budgetModalBottomSheetProperties()
     ) {
         CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
             Column(
-                modifier = Modifier.padding(16.dp).verticalScroll(rememberScrollState()).navigationBarsPadding().padding(bottom = 24.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(16.dp)
+                    .navigationBarsPadding()
+                    .imePadding()
+                    .padding(bottom = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
                 Text(
@@ -2671,6 +2695,7 @@ fun EnvelopeItemEntrySheet(
                     TextButton(onClick = { showDatePicker = false }) { Text("Cancel") }
                 }
             ) {
+                KeepWhiteStatusBarIcons()
                 DatePicker(state = datePickerState)
             }
         }

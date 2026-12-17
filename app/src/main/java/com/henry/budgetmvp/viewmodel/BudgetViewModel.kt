@@ -105,6 +105,8 @@ class BudgetViewModel @Inject constructor(
             _isInitialSyncComplete.value = false
             loadUserProfile(id, email)
         } else {
+            realtimeSyncJob?.cancel()
+            realtimeSyncJob = null
             _isInitialSyncComplete.value = false
             _householdId.value = null
             _userProfile.value = null
@@ -155,11 +157,15 @@ class BudgetViewModel @Inject constructor(
                 refreshHouseholdData(profile.householdId)
                 refreshPendingInvites(profile.email)
                 repository.syncPayeeRulesFromCloud(profile.householdId)
+                repository.deduplicatePendingCapturedNotifications()
+                repository.purgeHandledCapturedNotifications()
                 startRealtimeCloudSync(profile.householdId)
-                // Safety fallback: if offline or Firestore is slow to emit the first snapshot,
-                // mark initial sync settled so clean-slate detection never hangs.
+                // Safety fallback: if offline, settle immediately after a short delay;
+                // if online on a slow connection, wait longer so existing users don't see
+                // a premature First-Time Setup popup before Firestore emits its initial snapshot.
                 viewModelScope.launch {
-                    kotlinx.coroutines.delay(2200L)
+                    val waitMs = if (repository.isNetworkAvailable()) 8000L else 1500L
+                    kotlinx.coroutines.delay(waitMs)
                     if (!_isInitialSyncComplete.value) {
                         _isInitialSyncComplete.value = true
                     }
@@ -279,6 +285,12 @@ class BudgetViewModel @Inject constructor(
 
     private suspend fun syncFromCloud(householdId: String, isManual: Boolean = false) {
         val uid = _userId.value ?: return
+        if (!repository.isNetworkAvailable()) {
+            if (isManual) {
+                _statusMessage.emit(StatusMessage("You are offline. Changes are safely saved locally.", MessageType.OFFLINE))
+            }
+            return
+        }
         _isSyncing.value = true
         try {
             val currentMonth = _selectedMonthYear.value ?: LocalDate.now().format(DateTimeFormatter.ofPattern("yyyy-MM"))
@@ -450,9 +462,14 @@ class BudgetViewModel @Inject constructor(
         val uid = _userId.value ?: return
         viewModelScope.launch {
             try {
-                val profile = UserProfile(userId = uid, email = "", householdId = uid)
+                val existing = _userProfile.value
+                val profile = (existing ?: UserProfile(userId = uid)).copy(householdId = uid)
                 handleSyncResult(repository.upsertUserProfile(profile))
+                _userProfile.value = profile
                 _householdId.value = uid
+                startRealtimeCloudSync(uid)
+                refreshHouseholdData(uid)
+                repository.syncPayeeRulesFromCloud(uid)
                 syncFromCloud(uid, isManual = false)
             } catch (e: Exception) {
                 e.printStackTrace()
@@ -1200,7 +1217,11 @@ class BudgetViewModel @Inject constructor(
             _isSyncing.value = true
             try {
                 if (toLock.isNotEmpty()) {
-                    repository.saveTransactionsBatch(toLock)
+                    val batchResult = repository.saveTransactionsBatch(toLock)
+                    if (batchResult is SyncResult.Error) {
+                        handleSyncResult(batchResult)
+                        return@launch
+                    }
                 }
                 _userProfile.value = updatedProfile
                 val result = repository.upsertUserProfile(updatedProfile)
@@ -1224,7 +1245,8 @@ class BudgetViewModel @Inject constructor(
 
     fun importCsvTransactions(
         rows: List<ParsedCsvTransaction>,
-        autoCreateMissing: Boolean = true
+        autoCreateMissing: Boolean = true,
+        deferCategorization: Boolean = false
     ) {
         if (rows.isEmpty()) return
         val hid = _householdId.value ?: _userId.value ?: return
@@ -1237,7 +1259,8 @@ class BudgetViewModel @Inject constructor(
                     householdId = hid,
                     userId = uid,
                     rows = rows,
-                    autoCreateMissing = autoCreateMissing
+                    autoCreateMissing = autoCreateMissing,
+                    deferCategorization = deferCategorization
                 )
                 val summaryParts = buildList {
                     if (outcome.importedCount > 0) add("${outcome.importedCount} new")
@@ -1250,9 +1273,10 @@ class BudgetViewModel @Inject constructor(
                 }
                 val baseMsg = if (summaryParts.isNotEmpty()) "Imported ${summaryParts.joinToString(", ")}" else "Statement processed"
                 val suffix = if (createdParts.isNotEmpty()) " (created ${createdParts.joinToString(", ")})" else ""
+                val tail = if (deferCategorization) " — expenses moved to Uncategorized (Assign Later)" else " — ready to approve"
                 handleSyncResult(
                     outcome.syncResult,
-                    successMessage = "$baseMsg$suffix — ready to approve"
+                    successMessage = "$baseMsg$suffix$tail"
                 )
             } catch (e: Exception) {
                 e.printStackTrace()
@@ -1301,8 +1325,10 @@ class BudgetViewModel @Inject constructor(
         viewModelScope.launch {
             _isSyncing.value = true
             try {
-                repository.updateCapturedNotificationStatus(capture.id, CaptureStatus.APPROVED)
                 val result = repository.saveTransaction(tx)
+                if (result !is SyncResult.Error) {
+                    repository.updateCapturedNotificationStatus(capture.id, CaptureStatus.APPROVED)
+                }
                 handleSyncResult(result, successMessage = "Approved ${tx.merchant} ($${"%,.2f".format(tx.amount)})")
             } catch (e: Exception) {
                 e.printStackTrace()

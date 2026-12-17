@@ -96,8 +96,10 @@ fun HouseholdScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 112.dp)
-                .verticalScroll(rememberScrollState()),
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 16.dp)
+                .navigationBarsPadding()
+                .padding(bottom = 104.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
 
@@ -258,7 +260,7 @@ fun HouseholdScreen(
             }
         }
 
-        Spacer(modifier = Modifier.weight(1f))
+        Spacer(modifier = Modifier.height(8.dp))
 
         // 4. RESET ACTION
         OutlinedButton(

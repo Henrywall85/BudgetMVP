@@ -54,7 +54,9 @@ class AuthViewModel @Inject constructor(
                 _loading.value = false
                 if (task.isSuccessful) {
                     val user = auth.currentUser
-                    user?.sendEmailVerification()
+                    if (user != null && !user.isEmailVerified) {
+                        user.sendEmailVerification()
+                    }
                     _userState.value = user
                     onResult(true)
                 } else {

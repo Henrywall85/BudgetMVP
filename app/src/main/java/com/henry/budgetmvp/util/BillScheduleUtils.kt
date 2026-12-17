@@ -122,6 +122,14 @@ object BillScheduleUtils {
      * Computes how much has been paid specifically toward [occurrence] (and not double-counted
      * across sibling occurrences of a bi-weekly/weekly/multi-weekly bill in the same month).
      */
+    fun isOccurrencePaid(occurrence: BillOccurrence, paid: Double): Boolean {
+        return occurrence.expectedAmount > 0.0 && paid >= occurrence.expectedAmount - 0.01
+    }
+
+    fun remainingAmountForOccurrence(occurrence: BillOccurrence, paid: Double): Double {
+        return (occurrence.expectedAmount - paid).coerceAtLeast(0.0)
+    }
+
     fun paidAmountForOccurrences(
         occurrences: List<BillOccurrence>,
         transactions: List<BudgetTransaction>
@@ -136,7 +144,7 @@ object BillScheduleUtils {
                 tx.type == TransactionType.EXPENSE &&
                     !TransactionSource.isBalanceOnly(tx) && (
                     tx.itemId == item.id ||
-                        (tx.merchant.isNotBlank() && tx.merchant.trim().equals(item.name.trim(), ignoreCase = true))
+                        (tx.itemId.isNullOrBlank() && tx.merchant.isNotBlank() && tx.merchant.trim().equals(item.name.trim(), ignoreCase = true))
                     )
             }
 
@@ -146,16 +154,18 @@ object BillScheduleUtils {
                 continue
             }
 
-            // Multiple occurrences in this month: assign each transaction to the nearest occurrence
-            // within ±4 days (or ±1 day for high-frequency multi-weekly bills) so paying occurrence #1
-            // marks #1 paid while keeping occurrence #2 unpaid until it actually posts!
+            // Multiple occurrences in this month: first assign each transaction to the nearest occurrence
+            // within ±4 days (or ±2 days for high-frequency multi-weekly bills). Any remaining in-month
+            // payments outside that window are allocated chronologically to the earliest unpaid occurrence
+            // so early/late bill payments are never silently dropped.
             val sortedOccs = itemOccurrences.sortedBy { it.date }
             val maxWindowDays = if (item.billFrequency == BillFrequency.MULTI_WEEKLY) 2L else 4L
             val totals = sortedOccs.associate { it.occurrenceKey to 0.0 }.toMutableMap()
+            val unmatchedTxs = mutableListOf<Pair<LocalDate, BudgetTransaction>>()
 
             for (tx in matchingTxs) {
                 val txDate = try {
-                    LocalDate.parse(tx.date)
+                    LocalDate.parse(tx.date.take(10))
                 } catch (_: Exception) {
                     null
                 } ?: continue
@@ -168,7 +178,17 @@ object BillScheduleUtils {
 
                 if (nearest != null) {
                     totals[nearest.occurrenceKey] = (totals[nearest.occurrenceKey] ?: 0.0) + tx.amount
+                } else {
+                    unmatchedTxs.add(txDate to tx)
                 }
+            }
+
+            for ((_, tx) in unmatchedTxs.sortedBy { it.first }) {
+                val targetOcc = sortedOccs.firstOrNull { occ ->
+                    val currentPaid = totals[occ.occurrenceKey] ?: 0.0
+                    occ.expectedAmount <= 0.0 || currentPaid < occ.expectedAmount - 0.01
+                } ?: sortedOccs.last()
+                totals[targetOcc.occurrenceKey] = (totals[targetOcc.occurrenceKey] ?: 0.0) + tx.amount
             }
             result.putAll(totals)
         }

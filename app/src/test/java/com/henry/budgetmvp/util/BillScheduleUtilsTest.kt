@@ -152,4 +152,84 @@ class BillScheduleUtilsTest {
         assertEquals("Due Jan 8", janStatus!!.label)
         assertEquals(BillStatusTone.NEUTRAL, janStatus.tone)
     }
+
+    @Test
+    fun calculatePayDaysForMonth_clampsDay29To31InShortMonthsWithoutCrashing() {
+        val feb2026 = YearMonth.of(2026, 2) // 28 days
+        val days = calculatePayDaysForMonth("TWICE_MONTHLY", "", "15,31", feb2026)
+        assertEquals(listOf(15, 28), days)
+        // Ensure atDay never throws for any returned day
+        days.forEach { day -> feb2026.atDay(day) }
+
+        val deduped = calculatePayDaysForMonth("CUSTOM", "", "29,30,31", feb2026)
+        assertEquals(listOf(28), deduped)
+
+        assertEquals("-$42.50", formatSignedCurrency(-42.5))
+        assertEquals("$42.50", formatSignedCurrency(42.5))
+    }
+
+    @Test
+    fun paidAmountForOccurrences_preventsCrossEnvelopeDoubleCountAndAllocatesEarlyPayments() {
+        val rent = EnvelopeItem(
+            id = "env_rent",
+            name = "Rent",
+            targetAmount = 1000.0,
+            dueDay = 1,
+            billFrequency = BillFrequency.MONTHLY,
+            billPaymentAmount = 1000.0
+        )
+        val other = EnvelopeItem(
+            id = "env_other",
+            name = "Other",
+            targetAmount = 200.0,
+            dueDay = 5,
+            billFrequency = BillFrequency.MONTHLY,
+            billPaymentAmount = 200.0
+        )
+        val dec = YearMonth.of(2026, 12)
+        val occs = BillScheduleUtils.getOccurrencesForMonth(rent, dec) +
+            BillScheduleUtils.getOccurrencesForMonth(other, dec)
+
+        // Transaction assigned explicitly to env_other even though merchant == "Rent"
+        val txs = listOf(
+            BudgetTransaction(
+                id = "tx_cross",
+                date = "2026-12-05",
+                amount = 150.0,
+                type = TransactionType.EXPENSE,
+                merchant = "Rent",
+                itemId = "env_other"
+            )
+        )
+        val paidMap = BillScheduleUtils.paidAmountForOccurrences(occs, txs)
+        assertEquals(0.0, paidMap[occs[0].occurrenceKey] ?: -1.0, 0.01)
+        assertEquals(150.0, paidMap[occs[1].occurrenceKey] ?: -1.0, 0.01)
+
+        // Bi-weekly payment made 6 days early is allocated to earliest unpaid occurrence instead of dropped
+        val biWeekly = EnvelopeItem(
+            id = "env_bw",
+            name = "Loan",
+            targetAmount = 1000.0,
+            dueDay = 11,
+            billFrequency = BillFrequency.BI_WEEKLY,
+            billAnchorDate = "2026-12-11",
+            billPaymentAmount = 500.0
+        )
+        val bwOccs = BillScheduleUtils.getOccurrencesForMonth(biWeekly, dec)
+        val earlyPayment = listOf(
+            BudgetTransaction(
+                id = "tx_early",
+                date = "2026-12-05",
+                amount = 500.0,
+                type = TransactionType.EXPENSE,
+                merchant = "Loan",
+                itemId = "env_bw"
+            )
+        )
+        val bwPaid = BillScheduleUtils.paidAmountForOccurrences(bwOccs, earlyPayment)
+        assertEquals(500.0, bwPaid[bwOccs[0].occurrenceKey] ?: 0.0, 0.01)
+        assertTrue(BillScheduleUtils.isOccurrencePaid(bwOccs[0], bwPaid[bwOccs[0].occurrenceKey] ?: 0.0))
+        assertEquals(0.0, bwPaid[bwOccs[1].occurrenceKey] ?: -1.0, 0.01)
+        assertEquals(500.0, BillScheduleUtils.remainingAmountForOccurrence(bwOccs[1], 0.0), 0.01)
+    }
 }

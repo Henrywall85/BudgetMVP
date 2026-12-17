@@ -243,7 +243,7 @@ object FirstTimeBudgetAnalyzer {
 
                     if (isLikelyTwiceMonthly) {
                         scheduleType = "TWICE_MONTHLY"
-                        payDays = twiceMonthlyDays!!.joinToString(",")
+                        payDays = twiceMonthlyDays.joinToString(",")
                     } else {
                         scheduleType = "BI_WEEKLY"
                         anchorDate = latestDate.toString()
@@ -527,6 +527,14 @@ object FirstTimeBudgetAnalyzer {
         val scheduleLabel: String
 
         when {
+            cleanAmt <= 0.0 -> {
+                scheduleType = "IRREGULAR"
+                payDays = ""
+                anchorDate = ""
+                storedAmount = 0.0
+                estimatedMonthly = 0.0
+                scheduleLabel = "Irregular • Log payments as received"
+            }
             sortedDays.size == 1 -> {
                 val day = sortedDays.first()
                 scheduleType = "MONTHLY"
@@ -535,9 +543,8 @@ object FirstTimeBudgetAnalyzer {
                 estimatedMonthly = round(cleanAmt * 100.0) / 100.0
                 scheduleLabel = "Monthly • ${ordinalDay(day)}"
             }
-            sortedDays.size == 2 && (sortedDays[1] - sortedDays[0] == 14) -> {
-                val firstDay = sortedDays[0]
-                val secondDay = sortedDays[1]
+            sortedDays.size in 2..3 && sortedDays.zipWithNext().all { (a, b) -> b - a == 14 } -> {
+                val firstDay = sortedDays.first()
                 scheduleType = "BI_WEEKLY"
                 anchorDate = targetYearMonth.atDay(firstDay).toString()
                 storedAmount = cleanAmt
@@ -548,7 +555,17 @@ object FirstTimeBudgetAnalyzer {
                     anchorDate = anchorDate
                 )
                 estimatedMonthly = round(preview.getMonthlyGoalForMonth(targetYearMonth) * 100.0) / 100.0
-                scheduleLabel = "Bi-Weekly • ${ordinalDay(firstDay)} & ${ordinalDay(secondDay)}"
+                scheduleLabel = "Bi-Weekly • ${sortedDays.joinToString(" & ") { ordinalDay(it) }}"
+            }
+            sortedDays.size == 2 && (
+                (sortedDays[0] == 1 && sortedDays[1] in 15..16) ||
+                (sortedDays[0] == 15 && sortedDays[1] in 28..31)
+            ) -> {
+                scheduleType = "TWICE_MONTHLY"
+                payDays = sortedDays.joinToString(",")
+                storedAmount = cleanAmt
+                estimatedMonthly = round(cleanAmt * 2.0 * 100.0) / 100.0
+                scheduleLabel = "Twice Monthly • ${ordinalDay(sortedDays[0])} & ${ordinalDay(sortedDays[1])}"
             }
             else -> {
                 scheduleType = "IRREGULAR"

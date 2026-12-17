@@ -412,15 +412,29 @@ private fun NavyIncomeStreamCard(
         if (stream.payScheduleType == "IRREGULAR") {
             scheduleLabel
         } else {
+            val today = LocalDate.now()
+            val isPastMonth = yearMonth.isBefore(YearMonth.from(today))
             val days = try {
                 calculatePayDaysForMonth(stream.payScheduleType, stream.anchorDate, stream.payDays, yearMonth)
             } catch (e: Exception) {
                 emptyList()
             }
-            if (days.isNotEmpty()) {
-                val nextDay = days.firstOrNull { it >= currentDate.dayOfMonth } ?: days.first()
-                val nextDate = yearMonth.atDay(nextDay).format(DateTimeFormatter.ofPattern("MMM d"))
-                "$scheduleLabel • Next $nextDate"
+            if (isPastMonth) {
+                "$scheduleLabel • ${days.size} payday${if (days.size != 1) "s" else ""}"
+            } else if (days.isNotEmpty()) {
+                val refDay = if (yearMonth == YearMonth.from(today)) today.dayOfMonth else 1
+                val nextDay = days.firstOrNull { it >= refDay }
+                if (nextDay != null) {
+                    val nextDate = yearMonth.atDay(nextDay).format(DateTimeFormatter.ofPattern("MMM d"))
+                    "$scheduleLabel • Next $nextDate"
+                } else {
+                    val nextYm = yearMonth.plusMonths(1)
+                    val nextMonthFirst = calculatePayDaysForMonth(stream.payScheduleType, stream.anchorDate, stream.payDays, nextYm).firstOrNull()
+                    if (nextMonthFirst != null) {
+                        val nextDate = nextYm.atDay(nextMonthFirst).format(DateTimeFormatter.ofPattern("MMM d"))
+                        "$scheduleLabel • Next $nextDate"
+                    } else scheduleLabel
+                }
             } else {
                 scheduleLabel
             }
@@ -468,7 +482,8 @@ private fun NavyIncomeStreamCard(
                                 fontWeight = FontWeight.Bold,
                                 color = Color.White,
                                 maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false)
                             )
                             Spacer(modifier = Modifier.width(8.dp))
                             Surface(

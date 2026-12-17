@@ -102,7 +102,7 @@ fun BudgetScreen(
 
     val spentByItemId = remember(filteredTransactions) {
         filteredTransactions.asSequence()
-            .filter { it.type == TransactionType.EXPENSE && it.itemId != null }
+            .filter { it.type == TransactionType.EXPENSE && !TransactionSource.isBalanceOnly(it) && it.itemId != null }
             .groupBy { it.itemId!! }
             .mapValues { (_, txs) -> txs.sumOf { it.amount } }
     }
@@ -261,11 +261,13 @@ fun BudgetScreen(
         val isAnyDragging = reorderableLazyListState.isAnyItemDragging
         LaunchedEffect(categoriesWithItems, isAnyDragging) {
             if (!isAnyDragging) {
-                val updatedMap = categoriesWithItems.associateBy { it.category.id }
-                val currentIds = localCategories.map { it.category.id }.toSet()
-                val newIds = categoriesWithItems.map { it.category.id }.toSet()
-
-                if (currentIds == newIds) {
+                val currentOrderKey = localCategories.map { it.category.id to it.category.displayOrder }
+                val newOrderKey = categoriesWithItems.map { it.category.id to it.category.displayOrder }
+                if (currentOrderKey != newOrderKey) {
+                    localCategories.clear()
+                    localCategories.addAll(categoriesWithItems)
+                } else {
+                    val updatedMap = categoriesWithItems.associateBy { it.category.id }
                     localCategories.indices.forEach { idx ->
                         val catId = localCategories[idx].category.id
                         val updated = updatedMap[catId]
@@ -273,9 +275,6 @@ fun BudgetScreen(
                             localCategories[idx] = updated
                         }
                     }
-                } else {
-                    localCategories.clear()
-                    localCategories.addAll(categoriesWithItems)
                 }
             }
         }
@@ -285,7 +284,7 @@ fun BudgetScreen(
                 state = lazyListState,
                 modifier = Modifier.fillMaxSize(),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
-                contentPadding = PaddingValues(top = 16.dp, bottom = 128.dp)
+                contentPadding = PaddingValues(top = 16.dp, bottom = maxOf(128.dp, bottomPadding + 36.dp))
             ) {
                 // (A) HERO CREDIT-CARD BUDGET / INCOME CARD
                 item(key = "budget_credit_card_hero") {
@@ -860,12 +859,14 @@ fun BudgetScreen(
                                     Column(modifier = Modifier.padding(bottom = if (isExpanded) 6.dp else 0.dp)) {
                                         val catPlanned = categoryWithItems.items.sumOf { it.targetAmount }
                                         val catSpent = categoryWithItems.items.sumOf { spentByItemId[it.id] ?: 0.0 }
+                                        val catRolloverStart = categoryWithItems.items.sumOf { if (it.rollover) it.startingBalance else 0.0 }
 
                                         CategoryHeader(
                                             category = categoryWithItems.category,
                                             isExpanded = isExpanded,
                                             plannedAmount = catPlanned,
                                             spentAmount = catSpent,
+                                            rolloverStartingBalance = catRolloverStart,
                                             viewMode = viewMode,
                                             onToggleExpand = { onToggleCategory(categoryWithItems.category.id) },
                                             onEditCategory = { onEditCategory(categoryWithItems.category) }
@@ -1193,21 +1194,22 @@ private fun BudgetCreditCardHero(
         else -> MintAccent
     }
 
+    val swipeThresholdPx = with(androidx.compose.ui.platform.LocalDensity.current) { 72.dp.toPx() }
     var cumulativeDrag by remember { mutableFloatStateOf(0f) }
 
     Surface(
         modifier = modifier
             .fillMaxWidth()
-            .pointerInput(currentDate) {
+            .pointerInput(currentDate, swipeThresholdPx) {
                 detectHorizontalDragGestures(
                     onDragStart = { cumulativeDrag = 0f },
                     onHorizontalDrag = { _, dragAmount ->
                         cumulativeDrag += dragAmount
                     },
                     onDragEnd = {
-                        if (cumulativeDrag > 90f) {
+                        if (cumulativeDrag > swipeThresholdPx) {
                             onPreviousMonth()
-                        } else if (cumulativeDrag < -90f) {
+                        } else if (cumulativeDrag < -swipeThresholdPx) {
                             onNextMonth()
                         }
                         cumulativeDrag = 0f

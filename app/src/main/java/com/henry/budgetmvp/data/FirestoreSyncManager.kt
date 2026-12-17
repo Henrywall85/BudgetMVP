@@ -14,81 +14,36 @@ class FirestoreSyncManager(private val db: FirebaseFirestore) {
     suspend fun fetchAllData(householdId: String, userId: String): Map<String, List<Any>> = coroutineScope {
         android.util.Log.d("BudgetSync", "Starting universal cloud fetch for uid='$userId', householdId='$householdId'")
         
-        val incomeDeferred = async { 
-            try {
-                val hDocs = db.collection("incomeStreams").whereEqualTo("householdId", householdId).get().await().toObjects<IncomeStream>()
-                val uDocs = db.collection("incomeStreams").whereEqualTo("userId", userId).get().await().toObjects<IncomeStream>()
-                val allDocs = (hDocs + uDocs).distinctBy { it.id }
-
-                val deduplicated = allDocs
-                    .groupBy { Triple(it.householdId, it.monthYear, it.sourceName.trim().lowercase()) }
-                    .map { (_, group) -> group.maxByOrNull { it.monthlyAmount } ?: group.first() }
-
-                val duplicates = allDocs.toSet() - deduplicated.toSet()
-                duplicates.forEach { dup ->
-                    try { db.collection("incomeStreams").document(dup.id).delete() } catch (ignored: Exception) {}
-                }
-
-                deduplicated
-            } catch (e: Exception) {
-                android.util.Log.e("BudgetSync", "Error fetching income: ${e.message}")
-                emptyList<IncomeStream>()
-            }
+        val incomeDeferred = async {
+            val hDocs = db.collection("incomeStreams").whereEqualTo("householdId", householdId).get().await().toObjects<IncomeStream>()
+            val uDocs = if (userId.isNotBlank() && userId != householdId) {
+                db.collection("incomeStreams").whereEqualTo("userId", userId).get().await().toObjects<IncomeStream>()
+            } else emptyList()
+            (hDocs + uDocs).distinctBy { it.id }
         }
-        
-        val categoriesDeferred = async { 
-            try {
-                val hDocs = db.collection("categories").whereEqualTo("householdId", householdId).get().await().toObjects<BudgetCategory>()
-                val uDocs = db.collection("categories").whereEqualTo("userId", userId).get().await().toObjects<BudgetCategory>()
-                val allDocs = (hDocs + uDocs).distinctBy { it.id }
 
-                val deduplicated = allDocs
-                    .groupBy { Triple(it.householdId, it.monthYear, it.name.trim().lowercase()) }
-                    .map { (_, group) -> group.first() }
-
-                val duplicates = allDocs.toSet() - deduplicated.toSet()
-                duplicates.forEach { dup ->
-                    try { db.collection("categories").document(dup.id).delete() } catch (ignored: Exception) {}
-                }
-
-                deduplicated
-            } catch (e: Exception) {
-                android.util.Log.e("BudgetSync", "Error fetching categories: ${e.message}")
-                emptyList<BudgetCategory>()
-            }
+        val categoriesDeferred = async {
+            val hDocs = db.collection("categories").whereEqualTo("householdId", householdId).get().await().toObjects<BudgetCategory>()
+            val uDocs = if (userId.isNotBlank() && userId != householdId) {
+                db.collection("categories").whereEqualTo("userId", userId).get().await().toObjects<BudgetCategory>()
+            } else emptyList()
+            (hDocs + uDocs).distinctBy { it.id }
         }
-        
-        val itemsDeferred = async { 
-            try {
-                val hDocs = db.collection("envelopeItems").whereEqualTo("householdId", householdId).get().await().toObjects<EnvelopeItem>()
-                val uDocs = db.collection("envelopeItems").whereEqualTo("userId", userId).get().await().toObjects<EnvelopeItem>()
-                val allDocs = (hDocs + uDocs).distinctBy { it.id }
 
-                val deduplicated = allDocs
-                    .groupBy { Triple(it.householdId, it.monthYear, Pair(it.categoryId, it.name.trim().lowercase())) }
-                    .map { (_, group) -> group.maxByOrNull { it.targetAmount } ?: group.first() }
-
-                val duplicates = allDocs.toSet() - deduplicated.toSet()
-                duplicates.forEach { dup ->
-                    try { db.collection("envelopeItems").document(dup.id).delete() } catch (ignored: Exception) {}
-                }
-
-                deduplicated
-            } catch (e: Exception) {
-                android.util.Log.e("BudgetSync", "Error fetching items: ${e.message}")
-                emptyList<EnvelopeItem>()
-            }
+        val itemsDeferred = async {
+            val hDocs = db.collection("envelopeItems").whereEqualTo("householdId", householdId).get().await().toObjects<EnvelopeItem>()
+            val uDocs = if (userId.isNotBlank() && userId != householdId) {
+                db.collection("envelopeItems").whereEqualTo("userId", userId).get().await().toObjects<EnvelopeItem>()
+            } else emptyList()
+            (hDocs + uDocs).distinctBy { it.id }
         }
-        
-        val transactionsDeferred = async { 
-            try {
-                val hDocs = db.collection("transactions").whereEqualTo("householdId", householdId).get().await().toObjects<BudgetTransaction>()
-                val uDocs = db.collection("transactions").whereEqualTo("userId", userId).get().await().toObjects<BudgetTransaction>()
-                (hDocs + uDocs).distinctBy { it.id }
-            } catch (e: Exception) {
-                android.util.Log.e("BudgetSync", "Error fetching transactions: ${e.message}")
-                emptyList<BudgetTransaction>()
-            }
+
+        val transactionsDeferred = async {
+            val hDocs = db.collection("transactions").whereEqualTo("householdId", householdId).get().await().toObjects<BudgetTransaction>()
+            val uDocs = if (userId.isNotBlank() && userId != householdId) {
+                db.collection("transactions").whereEqualTo("userId", userId).get().await().toObjects<BudgetTransaction>()
+            } else emptyList()
+            (hDocs + uDocs).distinctBy { it.id }
         }
 
         mapOf(
@@ -221,11 +176,13 @@ class FirestoreSyncManager(private val db: FirebaseFirestore) {
             val allDocs = (hSnapshot.documents + (uSnapshot?.documents ?: emptyList())).distinctBy { it.id }
 
             if (allDocs.isNotEmpty()) {
-                val batch = db.batch()
-                allDocs.forEach { doc ->
-                    batch.delete(doc.reference)
+                allDocs.chunked(450).forEach { chunk ->
+                    val batch = db.batch()
+                    chunk.forEach { doc ->
+                        batch.delete(doc.reference)
+                    }
+                    batch.commit().await()
                 }
-                batch.commit().await()
             }
         }
     }
@@ -246,11 +203,13 @@ class FirestoreSyncManager(private val db: FirebaseFirestore) {
         val allDocs = (hSnapshot.documents + (uSnapshot?.documents ?: emptyList())).distinctBy { it.id }
 
         if (allDocs.isNotEmpty()) {
-            val batch = db.batch()
-            allDocs.forEach { doc ->
-                batch.delete(doc.reference)
+            allDocs.chunked(450).forEach { chunk ->
+                val batch = db.batch()
+                chunk.forEach { doc ->
+                    batch.delete(doc.reference)
+                }
+                batch.commit().await()
             }
-            batch.commit().await()
         }
     }
 
@@ -291,9 +250,7 @@ class FirestoreSyncManager(private val db: FirebaseFirestore) {
             .whereEqualTo("householdId", householdId)
             .addSnapshotListener { snapshot, error ->
                 if (error == null && snapshot != null) {
-                    latestIncome = snapshot.toObjects(IncomeStream::class.java)
-                        .groupBy { Triple(it.householdId, it.monthYear, it.sourceName.trim().lowercase()) }
-                        .map { (_, group) -> group.maxByOrNull { it.monthlyAmount } ?: group.first() }
+                    latestIncome = snapshot.toObjects(IncomeStream::class.java).distinctBy { it.id }
                     gotIncome = true
                     emitCombined()
                 }
@@ -304,9 +261,7 @@ class FirestoreSyncManager(private val db: FirebaseFirestore) {
             .whereEqualTo("householdId", householdId)
             .addSnapshotListener { snapshot, error ->
                 if (error == null && snapshot != null) {
-                    latestCategories = snapshot.toObjects(BudgetCategory::class.java)
-                        .groupBy { Triple(it.householdId, it.monthYear, it.name.trim().lowercase()) }
-                        .map { (_, group) -> group.first() }
+                    latestCategories = snapshot.toObjects(BudgetCategory::class.java).distinctBy { it.id }
                     gotCategories = true
                     emitCombined()
                 }
@@ -317,9 +272,7 @@ class FirestoreSyncManager(private val db: FirebaseFirestore) {
             .whereEqualTo("householdId", householdId)
             .addSnapshotListener { snapshot, error ->
                 if (error == null && snapshot != null) {
-                    latestItems = snapshot.toObjects(EnvelopeItem::class.java)
-                        .groupBy { Triple(it.householdId, it.monthYear, Pair(it.categoryId, it.name.trim().lowercase())) }
-                        .map { (_, group) -> group.maxByOrNull { it.targetAmount } ?: group.first() }
+                    latestItems = snapshot.toObjects(EnvelopeItem::class.java).distinctBy { it.id }
                     gotItems = true
                     emitCombined()
                 }

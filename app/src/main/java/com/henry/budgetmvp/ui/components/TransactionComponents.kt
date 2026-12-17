@@ -5,12 +5,15 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -19,28 +22,40 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.composables.icons.lucide.*
 import com.henry.budgetmvp.data.BudgetCategory
 import com.henry.budgetmvp.data.BudgetTransaction
 import com.henry.budgetmvp.data.CategoryWithItems
 import com.henry.budgetmvp.data.EnvelopeItem
 import com.henry.budgetmvp.data.TransactionType
+import com.henry.budgetmvp.ui.theme.CoralSoft
+import com.henry.budgetmvp.ui.theme.KeepWhiteStatusBarIcons
 import com.henry.budgetmvp.ui.theme.MintAccent
 import com.henry.budgetmvp.ui.theme.MintOnAccent
 import com.henry.budgetmvp.ui.theme.NavyCardBorder
+import com.henry.budgetmvp.ui.theme.NavyCardGlow
 import com.henry.budgetmvp.ui.theme.NavyCardSurface
+import com.henry.budgetmvp.ui.theme.NavyHeader
 import com.henry.budgetmvp.ui.theme.NavyTextMuted
 import com.henry.budgetmvp.ui.theme.NavyTrack
+import com.henry.budgetmvp.ui.theme.StatusAmber
+import com.henry.budgetmvp.ui.theme.budgetModalBottomSheetProperties
 import com.henry.budgetmvp.util.ReceiptScanner
 import com.henry.budgetmvp.util.ThousandsSeparatorTransformation
 import com.henry.budgetmvp.util.formatIsoDate
@@ -348,6 +363,7 @@ fun TransactionPage(
                         TextButton(onClick = { showDatePicker = false }) { Text("Cancel") }
                     }
                 ) {
+                    KeepWhiteStatusBarIcons()
                     DatePicker(state = datePickerState)
                 }
             }
@@ -360,6 +376,7 @@ fun TransactionPage(
 @Composable
 fun TransactionEntrySheet(
     targetTransaction: BudgetTransaction? = null,
+    isExistingTransaction: Boolean = targetTransaction != null,
     categoriesWithItems: List<CategoryWithItems>,
     incomeStreams: List<com.henry.budgetmvp.data.IncomeStream>,
     allTransactions: List<BudgetTransaction> = emptyList(),
@@ -375,7 +392,11 @@ fun TransactionEntrySheet(
     onDelete: (() -> Unit)? = null
 ) {
     var type by remember { mutableStateOf(targetTransaction?.type ?: TransactionType.EXPENSE) }
-    var amount by remember { mutableStateOf(targetTransaction?.amount?.toString() ?: "") }
+    var amount by remember {
+        mutableStateOf(
+            if (targetTransaction != null && targetTransaction.amount > 0.0) targetTransaction.amount.toString() else ""
+        )
+    }
     var merchant by remember { mutableStateOf(targetTransaction?.merchant ?: "") }
     var note by remember { mutableStateOf(targetTransaction?.note ?: "") }
     var selectedItemId by remember { mutableStateOf(targetTransaction?.itemId) }
@@ -519,50 +540,310 @@ fun TransactionEntrySheet(
         }
     }
 
+    val isExpense = type == TransactionType.EXPENSE
+    val typeAccent = if (isExpense) CoralSoft else MintAccent
+
+    val navyFieldColors = OutlinedTextFieldDefaults.colors(
+        focusedBorderColor = typeAccent,
+        unfocusedBorderColor = NavyCardBorder,
+        focusedContainerColor = NavyHeader,
+        unfocusedContainerColor = NavyHeader,
+        focusedTextColor = Color.White,
+        unfocusedTextColor = Color.White,
+        focusedLabelColor = typeAccent,
+        unfocusedLabelColor = NavyTextMuted,
+        focusedPlaceholderColor = NavyTextMuted.copy(alpha = 0.65f),
+        unfocusedPlaceholderColor = NavyTextMuted.copy(alpha = 0.65f),
+        focusedLeadingIconColor = typeAccent,
+        unfocusedLeadingIconColor = NavyTextMuted,
+        focusedTrailingIconColor = Color.White,
+        unfocusedTrailingIconColor = NavyTextMuted,
+        cursorColor = typeAccent
+    )
+
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        contentWindowInsets = { WindowInsets(0) }
+        dragHandle = null,
+        containerColor = MaterialTheme.colorScheme.background,
+        contentWindowInsets = { WindowInsets(0) },
+        properties = budgetModalBottomSheetProperties()
     ) {
         CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
             Column(
                 modifier = Modifier
-                    .padding(16.dp)
+                    .fillMaxWidth()
                     .verticalScroll(rememberScrollState())
-                    .padding(bottom = 32.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp)
+                    .padding(horizontal = 20.dp, vertical = 14.dp)
+                    .navigationBarsPadding()
+                    .imePadding()
+                    .padding(bottom = 18.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                Text(
-                    text = if (targetTransaction == null) "Add Transaction" else "Edit Transaction",
-                    style = MaterialTheme.typography.headlineSmall,
-                    fontWeight = FontWeight.Bold
+                // Drag Handle Pill
+                Box(
+                    modifier = Modifier
+                        .width(40.dp)
+                        .height(4.dp)
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.28f))
+                        .align(Alignment.CenterHorizontally)
                 )
 
-                // Type Toggle
-                SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                    SegmentedButton(
-                        selected = type == TransactionType.EXPENSE,
-                        onClick = { type = TransactionType.EXPENSE },
-                        shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2)
+                // 1. Header Row
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.weight(1f).padding(end = 8.dp)
                     ) {
-                        Text("Expense")
+                        Box(
+                            modifier = Modifier
+                                .size(42.dp)
+                                .clip(CircleShape)
+                                .background(typeAccent.copy(alpha = 0.16f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = if (isExpense) Lucide.ArrowUpRight else Lucide.ArrowDownLeft,
+                                contentDescription = null,
+                                tint = typeAccent,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = if (isExistingTransaction) "Edit Transaction" else "Add Transaction",
+                                style = MaterialTheme.typography.titleLarge,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = MaterialTheme.colorScheme.onBackground,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = if (isExpense) "Track spending against an envelope" else "Log a deposit to an income source",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     }
-                    SegmentedButton(
-                        selected = type == TransactionType.INCOME,
-                        onClick = { type = TransactionType.INCOME },
-                        shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2)
+
+                    Surface(
+                        onClick = onDismiss,
+                        shape = CircleShape,
+                        color = NavyCardSurface,
+                        border = BorderStroke(1.dp, NavyCardBorder),
+                        modifier = Modifier.size(36.dp)
                     ) {
-                        Text("Income")
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Lucide.X,
+                                contentDescription = "Close",
+                                tint = NavyTextMuted,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
                     }
                 }
 
-                // On-Device Receipt Scanner Card (Expenses)
-                if (type == TransactionType.EXPENSE) {
-                    Card(
+                // 2. Midnight Navy Segmented Type Toggle
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(16.dp),
+                    color = NavyCardSurface,
+                    border = BorderStroke(1.dp, NavyCardBorder)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Surface(
+                            onClick = {
+                                type = TransactionType.EXPENSE
+                                selectedIncomeStreamId = null
+                            },
+                            modifier = Modifier.weight(1f).height(42.dp),
+                            shape = RoundedCornerShape(12.dp),
+                            color = if (isExpense) CoralSoft else Color.Transparent
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxSize(),
+                                horizontalArrangement = Arrangement.Center,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Lucide.ArrowUpRight,
+                                    contentDescription = null,
+                                    tint = if (isExpense) MintOnAccent else NavyTextMuted,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = "Expense",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (isExpense) MintOnAccent else NavyTextMuted
+                                )
+                            }
+                        }
+
+                        Surface(
+                            onClick = {
+                                type = TransactionType.INCOME
+                                selectedItemId = null
+                                selectedCategory = null
+                            },
+                            modifier = Modifier.weight(1f).height(42.dp),
+                            shape = RoundedCornerShape(12.dp),
+                            color = if (!isExpense) MintAccent else Color.Transparent
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxSize(),
+                                horizontalArrangement = Arrangement.Center,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Lucide.ArrowDownLeft,
+                                    contentDescription = null,
+                                    tint = if (!isExpense) MintOnAccent else NavyTextMuted,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = "Income",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (!isExpense) MintOnAccent else NavyTextMuted
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // 3. Hero Midnight Navy Amount & Date Card
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(20.dp))
+                        .background(
+                            brush = Brush.radialGradient(
+                                colors = listOf(NavyCardGlow, NavyCardSurface),
+                                center = Offset(440f, 90f),
+                                radius = 580f
+                            )
+                        )
+                        .border(1.dp, NavyCardBorder, RoundedCornerShape(20.dp))
+                        .padding(horizontal = 18.dp, vertical = 16.dp)
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = if (isExpense) "EXPENSE AMOUNT" else "INCOME AMOUNT",
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                fontWeight = FontWeight.Bold,
+                                color = NavyTextMuted,
+                                letterSpacing = 0.8.sp
+                            )
+
+                            Surface(
+                                onClick = {
+                                    focusManager.clearFocus()
+                                    showDatePicker = true
+                                },
+                                shape = RoundedCornerShape(50),
+                                color = NavyTrack.copy(alpha = 0.85f),
+                                border = BorderStroke(1.dp, NavyCardBorder)
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Lucide.Calendar,
+                                        contentDescription = "Transaction Date",
+                                        tint = MintAccent,
+                                        modifier = Modifier.size(13.dp)
+                                    )
+                                    Text(
+                                        text = displayDateStr,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = Color.White
+                                    )
+                                }
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = if (isExpense) "-$" else "+$",
+                                style = MaterialTheme.typography.headlineMedium,
+                                fontWeight = FontWeight.Black,
+                                color = typeAccent
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Box(
+                                modifier = Modifier.weight(1f),
+                                contentAlignment = Alignment.CenterStart
+                            ) {
+                                if (amount.isEmpty()) {
+                                    Text(
+                                        text = "0.00",
+                                        style = MaterialTheme.typography.headlineLarge.copy(fontSize = 32.sp),
+                                        fontWeight = FontWeight.Black,
+                                        color = NavyTextMuted.copy(alpha = 0.4f)
+                                    )
+                                }
+                                BasicTextField(
+                                    value = amount,
+                                    onValueChange = { input ->
+                                        if (input.count { it == '.' } <= 1 && (input.all { it.isDigit() || it == '.' })) {
+                                            amount = input
+                                        }
+                                    },
+                                    textStyle = TextStyle(
+                                        color = Color.White,
+                                        fontSize = 32.sp,
+                                        fontWeight = FontWeight.Black
+                                    ),
+                                    cursorBrush = SolidColor(typeAccent),
+                                    singleLine = true,
+                                    keyboardOptions = KeyboardOptions(
+                                        keyboardType = KeyboardType.Decimal,
+                                        imeAction = ImeAction.Next
+                                    ),
+                                    keyboardActions = KeyboardActions(
+                                        onNext = { focusManager.moveFocus(androidx.compose.ui.focus.FocusDirection.Down) }
+                                    ),
+                                    visualTransformation = commaTransformation,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // 4. Midnight Navy Receipt Scanner Card (Expenses)
+                if (isExpense) {
+                    Surface(
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(16.dp),
-                        colors = CardDefaults.cardColors(containerColor = Color(0xFF059669).copy(alpha = 0.07f)),
-                        border = BorderStroke(1.dp, Color(0xFF059669).copy(alpha = 0.28f))
+                        color = NavyCardSurface,
+                        border = BorderStroke(1.dp, NavyCardBorder)
                     ) {
                         Column(
                             modifier = Modifier.padding(12.dp),
@@ -573,25 +854,36 @@ fun TransactionEntrySheet(
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                                    Icon(
-                                        imageVector = Lucide.ScanLine,
-                                        contentDescription = null,
-                                        tint = Color(0xFF059669),
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(8.dp))
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.weight(1f).padding(end = 8.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(34.dp)
+                                            .clip(CircleShape)
+                                            .background(MintAccent.copy(alpha = 0.14f)),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = Lucide.ScanLine,
+                                            contentDescription = null,
+                                            tint = MintAccent,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                    Spacer(modifier = Modifier.width(10.dp))
                                     Column {
                                         Text(
                                             text = "Scan Receipt",
                                             style = MaterialTheme.typography.labelLarge,
                                             fontWeight = FontWeight.Bold,
-                                            color = Color(0xFF059669)
+                                            color = Color.White
                                         )
                                         Text(
-                                            text = "Processed privately on-device",
+                                            text = "On-device auto-fill",
                                             style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            color = NavyTextMuted
                                         )
                                     }
                                 }
@@ -600,7 +892,7 @@ fun TransactionEntrySheet(
                                     CircularProgressIndicator(
                                         modifier = Modifier.size(22.dp),
                                         strokeWidth = 2.5.dp,
-                                        color = Color(0xFF059669)
+                                        color = MintAccent
                                     )
                                 } else {
                                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -617,13 +909,14 @@ fun TransactionEntrySheet(
                                                 }
                                             },
                                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                            shape = RoundedCornerShape(10.dp),
                                             modifier = Modifier.height(34.dp),
                                             colors = ButtonDefaults.filledTonalButtonColors(
-                                                containerColor = Color(0xFF059669),
-                                                contentColor = Color.White
+                                                containerColor = MintAccent,
+                                                contentColor = MintOnAccent
                                             )
                                         ) {
-                                            Icon(Lucide.Camera, contentDescription = "Camera", modifier = Modifier.size(15.dp))
+                                            Icon(Lucide.Camera, contentDescription = "Camera", modifier = Modifier.size(14.dp))
                                             Spacer(modifier = Modifier.width(4.dp))
                                             Text("Camera", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
                                         }
@@ -634,26 +927,31 @@ fun TransactionEntrySheet(
                                                 galleryLauncher.launch("image/*")
                                             },
                                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                            shape = RoundedCornerShape(10.dp),
                                             modifier = Modifier.height(34.dp),
-                                            border = BorderStroke(1.dp, Color(0xFF059669).copy(alpha = 0.5f))
+                                            colors = ButtonDefaults.outlinedButtonColors(
+                                                containerColor = NavyTrack.copy(alpha = 0.6f),
+                                                contentColor = Color.White
+                                            ),
+                                            border = BorderStroke(1.dp, NavyCardBorder)
                                         ) {
-                                            Icon(Lucide.Image, contentDescription = "Gallery", tint = Color(0xFF059669), modifier = Modifier.size(15.dp))
+                                            Icon(Lucide.Image, contentDescription = "Gallery", tint = MintAccent, modifier = Modifier.size(14.dp))
                                             Spacer(modifier = Modifier.width(4.dp))
-                                            Text("Photo", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = Color(0xFF059669))
+                                            Text("Photo", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = Color.White)
                                         }
                                     }
                                 }
                             }
 
                             if (receiptScanMessage != null) {
-                                val msgColor = if (receiptScanIsError) Color(0xFFEF6C00) else Color(0xFF059669)
+                                val msgColor = if (receiptScanIsError) StatusAmber else MintAccent
                                 Surface(
-                                    color = msgColor.copy(alpha = 0.12f),
-                                    shape = RoundedCornerShape(8.dp),
+                                    color = msgColor.copy(alpha = 0.14f),
+                                    shape = RoundedCornerShape(10.dp),
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
                                     Row(
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
                                         Icon(
@@ -676,256 +974,327 @@ fun TransactionEntrySheet(
                     }
                 }
 
-                OutlinedTextField(
-                    value = amount,
-                    onValueChange = { input ->
-                        if (input.count { it == '.' } <= 1 && (input.all { it.isDigit() || it == '.' })) {
-                            amount = input
-                        }
-                    },
-                    label = { Text("Amount") },
-                    placeholder = { Text("$0.00") },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Next),
-                    keyboardActions = KeyboardActions(onNext = { focusManager.moveFocus(androidx.compose.ui.focus.FocusDirection.Down) }),
-                    visualTransformation = commaTransformation,
+                // 5. Midnight Navy Transaction Details Card
+                Surface(
                     modifier = Modifier.fillMaxWidth(),
-                    singleLine = true
-                )
+                    shape = RoundedCornerShape(18.dp),
+                    color = NavyCardSurface,
+                    border = BorderStroke(1.dp, NavyCardBorder)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
+                        Text(
+                            text = "DETAILS",
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                            fontWeight = FontWeight.Bold,
+                            color = NavyTextMuted,
+                            letterSpacing = 0.8.sp
+                        )
 
-                Box(modifier = Modifier.fillMaxWidth()) {
-                    OutlinedTextField(
-                        value = displayDateStr,
-                        onValueChange = {},
-                        readOnly = true,
-                        label = { Text("Transaction Date") },
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Box(modifier = Modifier.matchParentSize().clickable { focusManager.clearFocus(); showDatePicker = true })
-                }
+                        if (isExpense) {
+                            OutlinedTextField(
+                                value = merchant,
+                                onValueChange = { input ->
+                                    merchant = input
+                                    val trimmed = input.trim().lowercase()
+                                    var matchedItemId = merchantCategoryMap[trimmed]
+                                    if (matchedItemId == null && trimmed.isNotBlank()) {
+                                        matchedItemId = categoriesWithItems.flatMap { it.items }.find { it.name.trim().lowercase() == trimmed }?.id
+                                    }
+                                    if (matchedItemId != null) {
+                                        val cat = categoriesWithItems.find { c -> c.items.any { it.id == matchedItemId } }
+                                        if (cat != null) {
+                                            selectedCategory = cat
+                                            selectedItemId = matchedItemId
+                                            isAutoCategorized = true
+                                        }
+                                    }
+                                },
+                                label = { Text("Merchant") },
+                                placeholder = { Text("e.g., Walmart, Amazon") },
+                                leadingIcon = {
+                                    Icon(Lucide.Store, contentDescription = null, modifier = Modifier.size(18.dp))
+                                },
+                                shape = RoundedCornerShape(14.dp),
+                                colors = navyFieldColors,
+                                modifier = Modifier.fillMaxWidth(),
+                                keyboardOptions = KeyboardOptions(
+                                    imeAction = ImeAction.Next,
+                                    capitalization = KeyboardCapitalization.Words
+                                ),
+                                keyboardActions = KeyboardActions(onNext = { focusManager.moveFocus(androidx.compose.ui.focus.FocusDirection.Down) }),
+                                singleLine = true
+                            )
 
-                if (type == TransactionType.EXPENSE) {
-                    OutlinedTextField(
-                        value = merchant,
-                        onValueChange = { input ->
-                            merchant = input
-                            val trimmed = input.trim().lowercase()
-                            var matchedItemId = merchantCategoryMap[trimmed]
-                            if (matchedItemId == null && trimmed.isNotBlank()) {
-                                matchedItemId = categoriesWithItems.flatMap { it.items }.find { it.name.trim().lowercase() == trimmed }?.id
-                            }
-                            if (matchedItemId != null) {
-                                val cat = categoriesWithItems.find { c -> c.items.any { it.id == matchedItemId } }
-                                if (cat != null) {
-                                    selectedCategory = cat
-                                    selectedItemId = matchedItemId
-                                    isAutoCategorized = true
+                            if (isAutoCategorized && selectedCategory != null) {
+                                Surface(
+                                    color = MintAccent.copy(alpha = 0.14f),
+                                    shape = RoundedCornerShape(10.dp),
+                                    border = BorderStroke(1.dp, MintAccent.copy(alpha = 0.35f))
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Icon(Lucide.Sparkles, contentDescription = null, tint = MintAccent, modifier = Modifier.size(14.dp))
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text(
+                                            text = "Auto-matched envelope: ${selectedCategory?.category?.name ?: ""}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MintAccent,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
                                 }
                             }
-                        },
-                        label = { Text("Merchant") },
-                        placeholder = { Text("e.g., Walmart, Amazon") },
-                        modifier = Modifier.fillMaxWidth(),
-                        keyboardOptions = KeyboardOptions(
-                            imeAction = ImeAction.Next,
-                            capitalization = KeyboardCapitalization.Words
-                        ),
-                        keyboardActions = KeyboardActions(onNext = { focusManager.moveFocus(androidx.compose.ui.focus.FocusDirection.Down) }),
-                        singleLine = true
-                    )
 
-                    if (isAutoCategorized && selectedCategory != null) {
-                        Surface(
-                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f),
-                            shape = RoundedCornerShape(8.dp)
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Icon(Lucide.Sparkles, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(14.dp))
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text(
-                                    text = "Auto-filled: ${selectedCategory?.category?.name ?: ""}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.primary,
-                                    fontWeight = FontWeight.Bold
-                                )
+                            // Single-step Searchable Envelope Picker Trigger
+                            val selectedItem = remember(selectedItemId, categoriesWithItems) {
+                                categoriesWithItems.flatMap { it.items }.find { it.id == selectedItemId }
                             }
-                        }
-                    }
-                }
+                            val selectedParentCategory = remember(selectedItem, categoriesWithItems) {
+                                selectedItem?.let { item ->
+                                    categoriesWithItems.find { it.category.id == item.categoryId }?.category?.name
+                                }
+                            }
+                            val resolvedEnvelopeName = when {
+                                selectedItem != null -> selectedItem.name
+                                selectedItemId != null && newlyCreatedEnvelopeDisplay != null -> newlyCreatedEnvelopeDisplay!!.first
+                                else -> "Uncategorized (Assign Later)"
+                            }
+                            val resolvedCategorySubtitle = when {
+                                selectedItem != null -> selectedParentCategory ?: "Budget Envelope"
+                                selectedItemId != null && newlyCreatedEnvelopeDisplay != null -> newlyCreatedEnvelopeDisplay!!.second
+                                else -> "Tap to choose an envelope"
+                            }
+                            val hasSelectedEnvelope = selectedItem != null || (selectedItemId != null && newlyCreatedEnvelopeDisplay != null)
 
-                if (type == TransactionType.INCOME) {
-                    ExposedDropdownMenuBox(
-                        expanded = incomeSourceExpanded,
-                        onExpandedChange = { incomeSourceExpanded = it }
-                    ) {
-                        val selectedSource = incomeStreams.find { it.id == selectedIncomeStreamId }
-                        OutlinedTextField(
-                            value = selectedSource?.sourceName ?: "Select Income Source",
-                            onValueChange = {},
-                            readOnly = true,
-                            label = { Text("Income Source") },
-                            trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = incomeSourceExpanded) },
-                            modifier = Modifier.menuAnchor().fillMaxWidth()
-                        )
-                        ExposedDropdownMenu(
-                            expanded = incomeSourceExpanded,
-                            onDismissRequest = { incomeSourceExpanded = false }
-                        ) {
-                            incomeStreams.forEach { stream ->
-                                DropdownMenuItem(
-                                    text = { Text(stream.sourceName) },
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Surface(
                                     onClick = {
-                                        selectedIncomeStreamId = stream.id
-                                        merchant = stream.sourceName // Set merchant for display in history
-                                        incomeSourceExpanded = false
-                                    }
-                                )
-                            }
-                        }
-                    }
-                }
-
-                if (type == TransactionType.EXPENSE) {
-                    // Single-step Searchable Envelope Picker Trigger
-                    val selectedItem = remember(selectedItemId, categoriesWithItems) {
-                        categoriesWithItems.flatMap { it.items }.find { it.id == selectedItemId }
-                    }
-                    val selectedParentCategory = remember(selectedItem, categoriesWithItems) {
-                        selectedItem?.let { item ->
-                            categoriesWithItems.find { it.category.id == item.categoryId }?.category?.name
-                        }
-                    }
-                    val resolvedEnvelopeLabel = when {
-                        selectedItem != null -> "${selectedItem.name} (${selectedParentCategory ?: "Budget"})"
-                        selectedItemId != null && newlyCreatedEnvelopeDisplay != null ->
-                            "${newlyCreatedEnvelopeDisplay!!.first} (${newlyCreatedEnvelopeDisplay!!.second})"
-                        else -> "Uncategorized (Assign Later)"
-                    }
-                    val hasSelectedEnvelope = selectedItem != null || (selectedItemId != null && newlyCreatedEnvelopeDisplay != null)
-
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Box(modifier = Modifier.fillMaxWidth()) {
-                            OutlinedTextField(
-                                value = resolvedEnvelopeLabel,
-                                onValueChange = {},
-                                readOnly = true,
-                                label = { Text("Budget Envelope (Optional)") },
-                                leadingIcon = {
-                                    Icon(
-                                        imageVector = when {
-                                            selectedItem?.rollover == true -> Lucide.PiggyBank
-                                            selectedItem?.favorite == true -> Lucide.Star
-                                            else -> Lucide.Wallet
-                                        },
-                                        contentDescription = null,
-                                        tint = when {
-                                            selectedItem?.rollover == true -> Color(0xFF0D9488)
-                                            selectedItem?.favorite == true -> Color(0xFFF59E0B)
-                                            hasSelectedEnvelope -> MintAccent
-                                            else -> MaterialTheme.colorScheme.onSurfaceVariant
-                                        },
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                },
-                                trailingIcon = {
-                                    Icon(Lucide.ChevronDown, contentDescription = "Pick Envelope")
-                                },
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                            Box(
-                                modifier = Modifier
-                                    .matchParentSize()
-                                    .clickable {
                                         focusManager.clearFocus()
                                         showEnvelopePicker = true
-                                    }
-                            )
-                        }
-
-                        if (onCreateCategoryAndItem != null) {
-                            Surface(
-                                onClick = {
-                                    focusManager.clearFocus()
-                                    quickCreatePrefillCategoryId = selectedCategory?.category?.id
-                                    quickCreatePrefillItemName = if (selectedItemId == null && merchant.isNotBlank()) merchant else ""
-                                    showQuickCreateDialog = true
-                                },
-                                shape = RoundedCornerShape(12.dp),
-                                color = if (!hasSelectedEnvelope) NavyCardSurface else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
-                                border = BorderStroke(
-                                    1.dp,
-                                    if (!hasSelectedEnvelope) MintAccent.copy(alpha = 0.55f) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)
-                                ),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween
+                                    },
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = NavyHeader,
+                                    border = BorderStroke(
+                                        1.dp,
+                                        if (hasSelectedEnvelope) MintAccent.copy(alpha = 0.55f) else NavyCardBorder
+                                    ),
+                                    modifier = Modifier.fillMaxWidth()
                                 ) {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            modifier = Modifier.weight(1f).padding(end = 8.dp)
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(34.dp)
+                                                    .clip(CircleShape)
+                                                    .background(
+                                                        when {
+                                                            selectedItem?.rollover == true -> Color(0xFF0D9488).copy(alpha = 0.18f)
+                                                            selectedItem?.favorite == true -> StatusAmber.copy(alpha = 0.18f)
+                                                            hasSelectedEnvelope -> MintAccent.copy(alpha = 0.16f)
+                                                            else -> NavyTrack.copy(alpha = 0.7f)
+                                                        }
+                                                    ),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Icon(
+                                                    imageVector = when {
+                                                        selectedItem?.rollover == true -> Lucide.PiggyBank
+                                                        selectedItem?.favorite == true -> Lucide.Star
+                                                        else -> Lucide.Wallet
+                                                    },
+                                                    contentDescription = null,
+                                                    tint = when {
+                                                        selectedItem?.rollover == true -> Color(0xFF2DD4BF)
+                                                        selectedItem?.favorite == true -> StatusAmber
+                                                        hasSelectedEnvelope -> MintAccent
+                                                        else -> NavyTextMuted
+                                                    },
+                                                    modifier = Modifier.size(17.dp)
+                                                )
+                                            }
+                                            Spacer(modifier = Modifier.width(12.dp))
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = resolvedEnvelopeName,
+                                                    style = MaterialTheme.typography.bodyMedium,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = if (hasSelectedEnvelope) Color.White else NavyTextMuted,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                                Text(
+                                                    text = resolvedCategorySubtitle,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = if (hasSelectedEnvelope) MintAccent else NavyTextMuted.copy(alpha = 0.75f),
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                        }
                                         Icon(
-                                            imageVector = Lucide.FolderPlus,
-                                            contentDescription = null,
-                                            tint = if (!hasSelectedEnvelope) MintAccent else MaterialTheme.colorScheme.primary,
-                                            modifier = Modifier.size(16.dp)
-                                        )
-                                        Spacer(modifier = Modifier.width(8.dp))
-                                        Text(
-                                            text = if (!hasSelectedEnvelope) {
-                                                "No matching envelope? Create category & item"
-                                            } else {
-                                                "Create a new category or item"
-                                            },
-                                            style = MaterialTheme.typography.labelMedium,
-                                            fontWeight = FontWeight.Bold,
-                                            color = if (!hasSelectedEnvelope) Color.White else MaterialTheme.colorScheme.onSurface
+                                            imageVector = Lucide.ChevronRight,
+                                            contentDescription = "Pick Envelope",
+                                            tint = NavyTextMuted,
+                                            modifier = Modifier.size(18.dp)
                                         )
                                     }
-                                    Icon(
-                                        imageVector = Lucide.Plus,
-                                        contentDescription = "Create",
-                                        tint = if (!hasSelectedEnvelope) MintAccent else MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(16.dp)
-                                    )
+                                }
+
+                                if (onCreateCategoryAndItem != null) {
+                                    Surface(
+                                        onClick = {
+                                            focusManager.clearFocus()
+                                            quickCreatePrefillCategoryId = selectedCategory?.category?.id
+                                            quickCreatePrefillItemName = if (selectedItemId == null && merchant.isNotBlank()) merchant else ""
+                                            showQuickCreateDialog = true
+                                        },
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = if (!hasSelectedEnvelope) MintAccent.copy(alpha = 0.12f) else NavyHeader.copy(alpha = 0.7f),
+                                        border = BorderStroke(
+                                            1.dp,
+                                            if (!hasSelectedEnvelope) MintAccent.copy(alpha = 0.45f) else NavyCardBorder
+                                        ),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween
+                                        ) {
+                                            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                                                Icon(
+                                                    imageVector = Lucide.FolderPlus,
+                                                    contentDescription = null,
+                                                    tint = MintAccent,
+                                                    modifier = Modifier.size(15.dp)
+                                                )
+                                                Spacer(modifier = Modifier.width(8.dp))
+                                                Text(
+                                                    text = if (!hasSelectedEnvelope) {
+                                                        "No matching envelope? Create category & item"
+                                                    } else {
+                                                        "Create a new category or item"
+                                                    },
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = Color.White,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                            Icon(
+                                                imageVector = Lucide.Plus,
+                                                contentDescription = "Create",
+                                                tint = MintAccent,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        } else {
+                            ExposedDropdownMenuBox(
+                                expanded = incomeSourceExpanded,
+                                onExpandedChange = { incomeSourceExpanded = it }
+                            ) {
+                                val selectedSource = incomeStreams.find { it.id == selectedIncomeStreamId }
+                                OutlinedTextField(
+                                    value = selectedSource?.sourceName ?: "Select Income Source",
+                                    onValueChange = {},
+                                    readOnly = true,
+                                    label = { Text("Income Source") },
+                                    leadingIcon = {
+                                        Icon(Lucide.Banknote, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    },
+                                    trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = incomeSourceExpanded) },
+                                    shape = RoundedCornerShape(14.dp),
+                                    colors = navyFieldColors,
+                                    modifier = Modifier
+                                        .menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable, enabled = true)
+                                        .fillMaxWidth()
+                                )
+                                ExposedDropdownMenu(
+                                    expanded = incomeSourceExpanded,
+                                    onDismissRequest = { incomeSourceExpanded = false },
+                                    containerColor = NavyHeader
+                                ) {
+                                    incomeStreams.forEach { stream ->
+                                        DropdownMenuItem(
+                                            text = {
+                                                Text(
+                                                    text = stream.sourceName,
+                                                    color = Color.White,
+                                                    fontWeight = if (stream.id == selectedIncomeStreamId) FontWeight.Bold else FontWeight.Normal
+                                                )
+                                            },
+                                            leadingIcon = {
+                                                Icon(
+                                                    imageVector = if (stream.payScheduleType == "IRREGULAR") Lucide.Briefcase else Lucide.Banknote,
+                                                    contentDescription = null,
+                                                    tint = MintAccent,
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                            },
+                                            onClick = {
+                                                selectedIncomeStreamId = stream.id
+                                                merchant = stream.sourceName
+                                                incomeSourceExpanded = false
+                                            }
+                                        )
+                                    }
                                 }
                             }
                         }
+
+                        OutlinedTextField(
+                            value = note,
+                            onValueChange = { note = it },
+                            label = { Text("Note (Optional)") },
+                            placeholder = { Text("Add a quick memo...") },
+                            leadingIcon = {
+                                Icon(Lucide.FileText, contentDescription = null, modifier = Modifier.size(18.dp))
+                            },
+                            shape = RoundedCornerShape(14.dp),
+                            colors = navyFieldColors,
+                            modifier = Modifier.fillMaxWidth(),
+                            keyboardOptions = KeyboardOptions(
+                                imeAction = ImeAction.Done,
+                                capitalization = KeyboardCapitalization.Sentences
+                            ),
+                            keyboardActions = KeyboardActions(onDone = { focusManager.clearFocus() }),
+                            singleLine = true
+                        )
                     }
                 }
 
-                OutlinedTextField(
-                    value = note,
-                    onValueChange = { note = it },
-                    label = { Text("Note (Optional)") },
-                    modifier = Modifier.fillMaxWidth(),
-                    keyboardOptions = KeyboardOptions(
-                        imeAction = ImeAction.Done,
-                        capitalization = KeyboardCapitalization.Sentences
-                    ),
-                    keyboardActions = KeyboardActions(onDone = { focusManager.clearFocus() }),
-                    singleLine = true
-                )
-
-
-
+                // 6. Potential Duplicate Warning
                 if (possibleDuplicateTx != null) {
                     Surface(
-                        color = Color(0xFFEF6C00).copy(alpha = 0.12f),
-                        shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(1.dp, Color(0xFFEF6C00).copy(alpha = 0.4f))
+                        color = StatusAmber.copy(alpha = 0.14f),
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(1.dp, StatusAmber.copy(alpha = 0.45f))
                     ) {
                         Row(
                             modifier = Modifier.padding(12.dp).fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Icon(
-                                imageVector = Lucide.Info,
+                                imageVector = Lucide.TriangleAlert,
                                 contentDescription = "Possible Duplicate",
-                                tint = Color(0xFFEF6C00),
-                                modifier = Modifier.size(20.dp)
+                                tint = StatusAmber,
+                                modifier = Modifier.size(18.dp)
                             )
                             Spacer(modifier = Modifier.width(10.dp))
                             Column {
@@ -933,7 +1302,7 @@ fun TransactionEntrySheet(
                                     text = "Potential Duplicate Transaction",
                                     style = MaterialTheme.typography.labelSmall,
                                     fontWeight = FontWeight.Bold,
-                                    color = Color(0xFFEF6C00)
+                                    color = StatusAmber
                                 )
                                 Text(
                                     text = "You already logged $${"%,.2f".format(possibleDuplicateTx.amount)} at '${possibleDuplicateTx.merchant}' on ${displayDateStr}",
@@ -945,6 +1314,7 @@ fun TransactionEntrySheet(
                     }
                 }
 
+                // 7. Primary Save CTA Button
                 Button(
                     onClick = {
                         if (isSubmitting) return@Button
@@ -956,25 +1326,60 @@ fun TransactionEntrySheet(
                             selectedDateIso,
                             finalMerchant,
                             note,
-                            selectedItemId,
-                            selectedIncomeStreamId
+                            if (type == TransactionType.EXPENSE) selectedItemId else null,
+                            if (type == TransactionType.INCOME) selectedIncomeStreamId else null
                         )
                     },
                     enabled = isFormValid && !isSubmitting,
-                    modifier = Modifier.fillMaxWidth()
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier.fillMaxWidth().height(54.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MintAccent,
+                        contentColor = MintOnAccent,
+                        disabledContainerColor = NavyTrack,
+                        disabledContentColor = NavyTextMuted
+                    )
                 ) {
-                    Text(if (targetTransaction == null) "Add Transaction" else "Update Transaction")
+                    Icon(
+                        imageVector = Lucide.Check,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = if (isExistingTransaction) "Update Transaction" else "Save Transaction",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.ExtraBold
+                    )
                 }
 
-                if (targetTransaction != null && onDelete != null) {
-                    TextButton(
+                if (isExistingTransaction && onDelete != null) {
+                    Surface(
                         onClick = onDelete,
-                        modifier = Modifier.fillMaxWidth(),
-                        colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)
+                        shape = RoundedCornerShape(14.dp),
+                        color = CoralSoft.copy(alpha = 0.12f),
+                        border = BorderStroke(1.dp, CoralSoft.copy(alpha = 0.35f)),
+                        modifier = Modifier.fillMaxWidth()
                     ) {
-                        Icon(Lucide.Trash2, contentDescription = null)
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text("Delete Transaction")
+                        Row(
+                            modifier = Modifier.padding(vertical = 12.dp),
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Lucide.Trash2,
+                                contentDescription = null,
+                                tint = CoralSoft,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = "Delete Transaction",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = CoralSoft
+                            )
+                        }
                     }
                 }
             }
@@ -1051,6 +1456,7 @@ fun TransactionEntrySheet(
                             TextButton(onClick = { showDatePicker = false }) { Text("Cancel") }
                         }
                     ) {
+                        KeepWhiteStatusBarIcons()
                         DatePicker(state = datePickerState)
                     }
                 }
@@ -1092,37 +1498,116 @@ fun EnvelopePickerSheet(
         }
     }
 
+    val searchFieldColors = OutlinedTextFieldDefaults.colors(
+        focusedBorderColor = MintAccent,
+        unfocusedBorderColor = NavyCardBorder,
+        focusedContainerColor = NavyCardSurface,
+        unfocusedContainerColor = NavyCardSurface,
+        focusedTextColor = Color.White,
+        unfocusedTextColor = Color.White,
+        focusedPlaceholderColor = NavyTextMuted,
+        unfocusedPlaceholderColor = NavyTextMuted,
+        focusedLeadingIconColor = MintAccent,
+        unfocusedLeadingIconColor = NavyTextMuted,
+        focusedTrailingIconColor = Color.White,
+        unfocusedTrailingIconColor = NavyTextMuted,
+        cursorColor = MintAccent
+    )
+
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
         dragHandle = null,
         containerColor = MaterialTheme.colorScheme.background,
-        contentWindowInsets = { WindowInsets(0) }
+        contentWindowInsets = { WindowInsets(0) },
+        properties = budgetModalBottomSheetProperties()
     ) {
         CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .fillMaxHeight(0.82f)
-                    .padding(horizontal = 20.dp, vertical = 16.dp)
+                    .fillMaxHeight(0.84f)
+                    .padding(horizontal = 20.dp, vertical = 14.dp)
+                    .navigationBarsPadding()
+                    .imePadding()
             ) {
+                // Drag Handle Pill
+                Box(
+                    modifier = Modifier
+                        .width(40.dp)
+                        .height(4.dp)
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.28f))
+                        .align(Alignment.CenterHorizontally)
+                )
+
+                Spacer(modifier = Modifier.height(12.dp))
+
+                // 1. Themed Header Row
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(
-                        text = "Select Envelope",
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.Bold
-                    )
-                    IconButton(onClick = onDismiss) {
-                        Icon(Lucide.X, contentDescription = "Close")
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.weight(1f).padding(end = 8.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clip(CircleShape)
+                                .background(MintAccent.copy(alpha = 0.16f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Lucide.Wallet,
+                                contentDescription = null,
+                                tint = MintAccent,
+                                modifier = Modifier.size(19.dp)
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Select Envelope",
+                                style = MaterialTheme.typography.titleLarge,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = MaterialTheme.colorScheme.onBackground,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "Assign this expense to a budget envelope",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+
+                    Surface(
+                        onClick = onDismiss,
+                        shape = CircleShape,
+                        color = NavyCardSurface,
+                        border = BorderStroke(1.dp, NavyCardBorder),
+                        modifier = Modifier.size(36.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Lucide.X,
+                                contentDescription = "Close",
+                                tint = NavyTextMuted,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
                     }
                 }
 
-                Spacer(modifier = Modifier.height(10.dp))
+                Spacer(modifier = Modifier.height(14.dp))
 
+                // 2. Midnight Navy Search Field
                 OutlinedTextField(
                     value = query,
                     onValueChange = { query = it },
@@ -1137,45 +1622,67 @@ fun EnvelopePickerSheet(
                     },
                     singleLine = true,
                     shape = RoundedCornerShape(14.dp),
+                    colors = searchFieldColors,
                     modifier = Modifier.fillMaxWidth()
                 )
 
+                // 3. Quick Create Card
                 if (onRequestCreateNew != null) {
                     Spacer(modifier = Modifier.height(10.dp))
-                    Surface(
-                        onClick = { onRequestCreateNew(null, query.trim()) },
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(14.dp),
-                        color = NavyCardSurface,
-                        border = BorderStroke(1.dp, MintAccent.copy(alpha = 0.55f))
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(
+                                brush = Brush.radialGradient(
+                                    colors = listOf(NavyCardGlow, NavyCardSurface),
+                                    center = Offset(420f, 70f),
+                                    radius = 520f
+                                )
+                            )
+                            .border(1.dp, MintAccent.copy(alpha = 0.5f), RoundedCornerShape(16.dp))
+                            .clickable { onRequestCreateNew(null, query.trim()) }
+                            .padding(horizontal = 14.dp, vertical = 12.dp)
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                            modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.weight(1f)
+                                modifier = Modifier.weight(1f).padding(end = 8.dp)
                             ) {
-                                Icon(
-                                    imageVector = Lucide.FolderPlus,
-                                    contentDescription = null,
-                                    tint = MintAccent,
-                                    modifier = Modifier.size(18.dp)
-                                )
+                                Box(
+                                    modifier = Modifier
+                                        .size(34.dp)
+                                        .clip(CircleShape)
+                                        .background(MintAccent.copy(alpha = 0.16f)),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Lucide.FolderPlus,
+                                        contentDescription = null,
+                                        tint = MintAccent,
+                                        modifier = Modifier.size(17.dp)
+                                    )
+                                }
                                 Spacer(modifier = Modifier.width(10.dp))
-                                Column {
+                                Column(modifier = Modifier.weight(1f)) {
                                     Text(
                                         text = if (query.isNotBlank()) "Create \"${query.trim()}\"" else "Create New Category or Item",
                                         style = MaterialTheme.typography.bodyMedium,
                                         fontWeight = FontWeight.Bold,
-                                        color = Color.White
+                                        color = Color.White,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                     Text(
-                                        text = "Add directly to your budget and select it now",
+                                        text = "Add to your budget and select right away",
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = NavyTextMuted
+                                        color = NavyTextMuted,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                 }
                             }
@@ -1188,7 +1695,7 @@ fun EnvelopePickerSheet(
                                     style = MaterialTheme.typography.labelSmall,
                                     fontWeight = FontWeight.ExtraBold,
                                     color = MintOnAccent,
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
                                 )
                             }
                         }
@@ -1199,35 +1706,79 @@ fun EnvelopePickerSheet(
 
                 LazyColumn(
                     modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
                     contentPadding = PaddingValues(bottom = 24.dp)
                 ) {
                     // Option to leave uncategorized
                     if (query.isBlank()) {
                         item(key = "uncategorized_opt") {
+                            val isUncatSelected = selectedItemId == null
                             Surface(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable { onSelect(null, null) },
-                                shape = RoundedCornerShape(14.dp),
-                                color = if (selectedItemId == null) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f) else MaterialTheme.colorScheme.surface,
+                                onClick = { onSelect(null, null) },
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(16.dp),
+                                color = NavyCardSurface,
                                 border = BorderStroke(
                                     1.dp,
-                                    if (selectedItemId == null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+                                    if (isUncatSelected) MintAccent else NavyCardBorder
                                 )
                             ) {
                                 Row(
-                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .background(if (isUncatSelected) MintAccent.copy(alpha = 0.08f) else Color.Transparent)
+                                        .padding(horizontal = 14.dp, vertical = 12.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.SpaceBetween
                                 ) {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Icon(Lucide.CircleHelp, contentDescription = null, tint = Color(0xFFEF6C00), modifier = Modifier.size(18.dp))
-                                        Spacer(modifier = Modifier.width(10.dp))
-                                        Text("Uncategorized (Assign Later)", fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodyMedium)
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.weight(1f).padding(end = 8.dp)
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(34.dp)
+                                                .clip(CircleShape)
+                                                .background(StatusAmber.copy(alpha = 0.16f)),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(
+                                                imageVector = Lucide.CircleHelp,
+                                                contentDescription = null,
+                                                tint = StatusAmber,
+                                                modifier = Modifier.size(17.dp)
+                                            )
+                                        }
+                                        Spacer(modifier = Modifier.width(12.dp))
+                                        Column {
+                                            Text(
+                                                text = "Uncategorized (Assign Later)",
+                                                fontWeight = FontWeight.Bold,
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                color = Color.White
+                                            )
+                                            Text(
+                                                text = "Organize into an envelope later",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = NavyTextMuted
+                                            )
+                                        }
                                     }
-                                    if (selectedItemId == null) {
-                                        Icon(Lucide.Check, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
+                                    if (isUncatSelected) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(24.dp)
+                                                .clip(CircleShape)
+                                                .background(MintAccent),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(
+                                                imageVector = Lucide.Check,
+                                                contentDescription = "Selected",
+                                                tint = MintOnAccent,
+                                                modifier = Modifier.size(14.dp)
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -1239,50 +1790,115 @@ fun EnvelopePickerSheet(
                         item(key = "favorites_header") {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.padding(top = 8.dp, bottom = 2.dp)
+                                modifier = Modifier.padding(top = 6.dp, bottom = 2.dp, start = 2.dp)
                             ) {
-                                Icon(Lucide.Star, contentDescription = null, tint = Color(0xFFF59E0B), modifier = Modifier.size(14.dp))
+                                Icon(Lucide.Star, contentDescription = null, tint = StatusAmber, modifier = Modifier.size(14.dp))
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Text(
                                     text = "FAVORITES",
-                                    style = MaterialTheme.typography.labelMedium,
+                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
                                     fontWeight = FontWeight.ExtraBold,
-                                    color = Color(0xFFD97706)
+                                    letterSpacing = 0.8.sp,
+                                    color = StatusAmber
                                 )
                             }
                         }
-                        items(favoriteEntries, key = { "fav_${it.second.id}" }) { (cat, item) ->
-                            val isSelected = item.id == selectedItemId
+                        item(key = "favorites_card") {
                             Surface(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable { onSelect(cat, item) },
-                                shape = RoundedCornerShape(14.dp),
-                                color = if (isSelected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f) else MaterialTheme.colorScheme.surface,
-                                border = BorderStroke(
-                                    1.dp,
-                                    if (isSelected) MaterialTheme.colorScheme.primary else Color(0xFFF59E0B).copy(alpha = 0.35f)
-                                )
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(16.dp),
+                                color = NavyCardSurface,
+                                border = BorderStroke(1.dp, StatusAmber.copy(alpha = 0.35f))
                             ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(item.name, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.bodyMedium)
-                                        Text(cat.category.name, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                    }
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Text(
-                                            "$${"%,.0f".format(item.targetAmount)}",
-                                            style = MaterialTheme.typography.labelMedium,
-                                            fontWeight = FontWeight.Bold,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                        if (isSelected) {
-                                            Spacer(modifier = Modifier.width(8.dp))
-                                            Icon(Lucide.Check, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
+                                Column {
+                                    favoriteEntries.forEachIndexed { index, (cat, item) ->
+                                        val isSelected = item.id == selectedItemId
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .background(if (isSelected) MintAccent.copy(alpha = 0.12f) else Color.Transparent)
+                                                .clickable { onSelect(cat, item) }
+                                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                modifier = Modifier.weight(1f).padding(end = 10.dp)
+                                            ) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(34.dp)
+                                                        .clip(CircleShape)
+                                                        .background(
+                                                            if (item.rollover) Color(0xFF0D9488).copy(alpha = 0.18f)
+                                                            else StatusAmber.copy(alpha = 0.16f)
+                                                        ),
+                                                    contentAlignment = Alignment.Center
+                                                ) {
+                                                    Icon(
+                                                        imageVector = if (item.rollover) Lucide.PiggyBank else Lucide.Star,
+                                                        contentDescription = null,
+                                                        tint = if (item.rollover) Color(0xFF2DD4BF) else StatusAmber,
+                                                        modifier = Modifier.size(16.dp)
+                                                    )
+                                                }
+                                                Spacer(modifier = Modifier.width(12.dp))
+                                                Column(modifier = Modifier.weight(1f)) {
+                                                    Text(
+                                                        text = item.name,
+                                                        fontWeight = FontWeight.Bold,
+                                                        style = MaterialTheme.typography.bodyMedium,
+                                                        color = Color.White,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                    Text(
+                                                        text = cat.category.name,
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = NavyTextMuted,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                }
+                                            }
+                                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                                Surface(
+                                                    shape = RoundedCornerShape(8.dp),
+                                                    color = NavyTrack.copy(alpha = 0.75f)
+                                                ) {
+                                                    Text(
+                                                        text = "$${"%,.0f".format(item.targetAmount)}",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = Color.White,
+                                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                                    )
+                                                }
+                                                if (isSelected) {
+                                                    Spacer(modifier = Modifier.width(8.dp))
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .size(22.dp)
+                                                            .clip(CircleShape)
+                                                            .background(MintAccent),
+                                                        contentAlignment = Alignment.Center
+                                                    ) {
+                                                        Icon(
+                                                            imageVector = Lucide.Check,
+                                                            contentDescription = "Selected",
+                                                            tint = MintOnAccent,
+                                                            modifier = Modifier.size(13.dp)
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        if (index < favoriteEntries.lastIndex) {
+                                            HorizontalDivider(
+                                                color = NavyCardBorder.copy(alpha = 0.65f),
+                                                modifier = Modifier.padding(horizontal = 14.dp)
+                                            )
                                         }
                                     }
                                 }
@@ -1290,90 +1906,201 @@ fun EnvelopePickerSheet(
                         }
                     }
 
-                    // All Categories & Envelopes
+                    // All Categories & Envelopes (Grouped Midnight Navy Cards)
                     filteredCategories.forEach { cat ->
                         if (cat.items.isNotEmpty() || onRequestCreateNew != null) {
                             item(key = "cat_${cat.category.id}") {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(top = 10.dp, bottom = 2.dp),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
+                                Column(
+                                    modifier = Modifier.padding(top = 6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
-                                    Text(
-                                        text = cat.category.name.uppercase(),
-                                        style = MaterialTheme.typography.labelMedium,
-                                        fontWeight = FontWeight.ExtraBold,
-                                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.85f)
-                                    )
-                                    if (onRequestCreateNew != null) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 2.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(7.dp)
+                                                    .clip(CircleShape)
+                                                    .background(MintAccent)
+                                            )
+                                            Spacer(modifier = Modifier.width(7.dp))
+                                            Text(
+                                                text = cat.category.name.uppercase(),
+                                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                                                fontWeight = FontWeight.ExtraBold,
+                                                letterSpacing = 0.8.sp,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                        if (onRequestCreateNew != null) {
+                                            Surface(
+                                                onClick = { onRequestCreateNew(cat.category.id, query.trim()) },
+                                                shape = RoundedCornerShape(50),
+                                                color = NavyCardSurface,
+                                                border = BorderStroke(1.dp, NavyCardBorder)
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                                    verticalAlignment = Alignment.CenterVertically
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Lucide.Plus,
+                                                        contentDescription = "Add item to ${cat.category.name}",
+                                                        tint = MintAccent,
+                                                        modifier = Modifier.size(12.dp)
+                                                    )
+                                                    Spacer(modifier = Modifier.width(4.dp))
+                                                    Text(
+                                                        text = "Add Item",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = Color.White
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    if (cat.items.isNotEmpty()) {
                                         Surface(
-                                            onClick = { onRequestCreateNew(cat.category.id, query.trim()) },
-                                            shape = RoundedCornerShape(50),
+                                            modifier = Modifier.fillMaxWidth(),
+                                            shape = RoundedCornerShape(16.dp),
                                             color = NavyCardSurface,
                                             border = BorderStroke(1.dp, NavyCardBorder)
                                         ) {
-                                            Row(
-                                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
-                                                verticalAlignment = Alignment.CenterVertically
-                                            ) {
-                                                Icon(
-                                                    imageVector = Lucide.Plus,
-                                                    contentDescription = "Add item to ${cat.category.name}",
-                                                    tint = MintAccent,
-                                                    modifier = Modifier.size(12.dp)
-                                                )
-                                                Spacer(modifier = Modifier.width(3.dp))
-                                                Text(
-                                                    text = "Add Item",
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    fontWeight = FontWeight.Bold,
-                                                    color = Color.White
-                                                )
+                                            Column {
+                                                cat.items.forEachIndexed { index, item ->
+                                                    val isSelected = item.id == selectedItemId
+                                                    Row(
+                                                        modifier = Modifier
+                                                            .fillMaxWidth()
+                                                            .background(if (isSelected) MintAccent.copy(alpha = 0.12f) else Color.Transparent)
+                                                            .clickable { onSelect(cat, item) }
+                                                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                                        verticalAlignment = Alignment.CenterVertically
+                                                    ) {
+                                                        Row(
+                                                            verticalAlignment = Alignment.CenterVertically,
+                                                            modifier = Modifier.weight(1f).padding(end = 10.dp)
+                                                        ) {
+                                                            Box(
+                                                                modifier = Modifier
+                                                                    .size(32.dp)
+                                                                    .clip(CircleShape)
+                                                                    .background(
+                                                                        when {
+                                                                            item.rollover -> Color(0xFF0D9488).copy(alpha = 0.18f)
+                                                                            isSelected -> MintAccent.copy(alpha = 0.2f)
+                                                                            else -> NavyTrack.copy(alpha = 0.7f)
+                                                                        }
+                                                                    ),
+                                                                contentAlignment = Alignment.Center
+                                                            ) {
+                                                                Icon(
+                                                                    imageVector = if (item.rollover) Lucide.PiggyBank else Lucide.Wallet,
+                                                                    contentDescription = null,
+                                                                    tint = when {
+                                                                        item.rollover -> Color(0xFF2DD4BF)
+                                                                        isSelected -> MintAccent
+                                                                        else -> NavyTextMuted
+                                                                    },
+                                                                    modifier = Modifier.size(15.dp)
+                                                                )
+                                                            }
+                                                            Spacer(modifier = Modifier.width(12.dp))
+                                                            Text(
+                                                                text = item.name,
+                                                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.SemiBold,
+                                                                style = MaterialTheme.typography.bodyMedium,
+                                                                color = Color.White,
+                                                                maxLines = 1,
+                                                                overflow = TextOverflow.Ellipsis
+                                                            )
+                                                        }
+                                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                                            Surface(
+                                                                shape = RoundedCornerShape(8.dp),
+                                                                color = NavyTrack.copy(alpha = 0.75f)
+                                                            ) {
+                                                                Text(
+                                                                    text = "$${"%,.0f".format(item.targetAmount)}",
+                                                                    style = MaterialTheme.typography.labelSmall,
+                                                                    fontWeight = FontWeight.Bold,
+                                                                    color = if (isSelected) MintAccent else NavyTextMuted,
+                                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                                                )
+                                                            }
+                                                            if (isSelected) {
+                                                                Spacer(modifier = Modifier.width(8.dp))
+                                                                Box(
+                                                                    modifier = Modifier
+                                                                        .size(22.dp)
+                                                                        .clip(CircleShape)
+                                                                        .background(MintAccent),
+                                                                    contentAlignment = Alignment.Center
+                                                                ) {
+                                                                    Icon(
+                                                                        imageVector = Lucide.Check,
+                                                                        contentDescription = "Selected",
+                                                                        tint = MintOnAccent,
+                                                                        modifier = Modifier.size(13.dp)
+                                                                    )
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                    if (index < cat.items.lastIndex) {
+                                                        HorizontalDivider(
+                                                            color = NavyCardBorder.copy(alpha = 0.65f),
+                                                            modifier = Modifier.padding(horizontal = 14.dp)
+                                                        )
+                                                    }
+                                                }
                                             }
                                         }
                                     }
                                 }
                             }
-                            items(cat.items, key = { "item_${it.id}" }) { item ->
-                                val isSelected = item.id == selectedItemId
-                                Surface(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clickable { onSelect(cat, item) },
-                                    shape = RoundedCornerShape(14.dp),
-                                    color = if (isSelected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f) else MaterialTheme.colorScheme.surface,
-                                    border = BorderStroke(
-                                        1.dp,
-                                        if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
-                                    )
+                        }
+                    }
+
+                    // Empty search result state
+                    if (query.isNotBlank() && filteredCategories.isEmpty() && favoriteEntries.isEmpty()) {
+                        item(key = "empty_search") {
+                            Surface(
+                                modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                                shape = RoundedCornerShape(16.dp),
+                                color = NavyCardSurface,
+                                border = BorderStroke(1.dp, NavyCardBorder)
+                            ) {
+                                Column(
+                                    modifier = Modifier.fillMaxWidth().padding(24.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                                            if (item.rollover) {
-                                                Icon(Lucide.PiggyBank, contentDescription = null, tint = Color(0xFF0D9488), modifier = Modifier.size(16.dp))
-                                                Spacer(modifier = Modifier.width(8.dp))
-                                            }
-                                            Text(item.name, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodyMedium)
-                                        }
-                                        Row(verticalAlignment = Alignment.CenterVertically) {
-                                            Text(
-                                                "$${"%,.0f".format(item.targetAmount)}",
-                                                style = MaterialTheme.typography.labelMedium,
-                                                fontWeight = FontWeight.Bold,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                                            )
-                                            if (isSelected) {
-                                                Spacer(modifier = Modifier.width(8.dp))
-                                                Icon(Lucide.Check, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
-                                            }
-                                        }
-                                    }
+                                    Icon(
+                                        imageVector = Lucide.SearchX,
+                                        contentDescription = null,
+                                        tint = NavyTextMuted,
+                                        modifier = Modifier.size(26.dp)
+                                    )
+                                    Text(
+                                        text = "No matching envelopes",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = Color.White
+                                    )
+                                    Text(
+                                        text = "Try another keyword or create \"${query.trim()}\" above",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = NavyTextMuted
+                                    )
                                 }
                             }
                         }
@@ -1441,6 +2168,7 @@ private fun QuickCreateEnvelopeDialog(
             )
         },
         text = {
+            KeepWhiteStatusBarIcons()
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text(
                     text = "Add a category and item to your budget and attach it to this transaction right away.",
@@ -1519,15 +2247,18 @@ private fun QuickCreateEnvelopeDialog(
                             label = { Text("Category") },
                             trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = categoryDropdownExpanded) },
                             colors = fieldColors,
-                            modifier = Modifier.menuAnchor().fillMaxWidth()
+                            modifier = Modifier
+                                .menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable, enabled = true)
+                                .fillMaxWidth()
                         )
                         ExposedDropdownMenu(
                             expanded = categoryDropdownExpanded,
-                            onDismissRequest = { categoryDropdownExpanded = false }
+                            onDismissRequest = { categoryDropdownExpanded = false },
+                            containerColor = NavyHeader
                         ) {
                             categoriesWithItems.forEach { cat ->
                                 DropdownMenuItem(
-                                    text = { Text(cat.category.name) },
+                                    text = { Text(cat.category.name, color = Color.White) },
                                     onClick = {
                                         selectedExistingCategoryId = cat.category.id
                                         categoryDropdownExpanded = false
